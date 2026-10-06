@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from app.ai.router import ModelRouter
 from app.agents.executor import ExecutionResult, Executor
 from app.agents.observer import Observation, Observer
 from app.agents.planner import ActionType, Plan, Planner, PlanStep
@@ -66,6 +67,7 @@ class AssistantAgent:
         max_plan_steps: int = 8,
         max_retries_per_step: int = 1,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        model_router: Optional[ModelRouter] = None,
     ) -> None:
         self.permissions: PermissionManager = (
             permission_manager if permission_manager is not None else PermissionManager()
@@ -89,6 +91,7 @@ class AssistantAgent:
             inference_engine=inference_engine,
             memory_manager=memory_manager,
             max_steps=max_plan_steps,
+            model_router=model_router,
         )
         self.executor = Executor(
             tool_registry=self.tools,

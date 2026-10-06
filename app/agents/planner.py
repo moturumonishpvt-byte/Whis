@@ -2,7 +2,7 @@
 
 Converts high-level user tasks into bounded, structured execution plans.
 Supports deterministic parsing for common tool tasks and model-assisted
-planning via InferenceEngine when available.
+planning via InferenceEngine or ModelRouter when available.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
+
+from app.ai.router import ModelRouter
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +86,11 @@ class Planner:
         inference_engine: Optional[Any] = None,
         memory_manager: Optional[Any] = None,
         max_steps: int = DEFAULT_MAX_PLAN_STEPS,
+        model_router: Optional[ModelRouter] = None,
     ) -> None:
         self.inference_engine = inference_engine
         self.memory_manager = memory_manager
+        self.model_router = model_router
         self.max_steps = max(1, min(max_steps, 15))
 
     def create_plan(self, task: str, context: Optional[str] = None) -> Plan:
@@ -126,7 +130,7 @@ class Planner:
 
         # Step 2: Try deterministic / rule-based planning for common system and file tasks
         steps = self._plan_deterministic(task_clean)
-        if not steps and self.inference_engine is not None:
+        if not steps and (self.model_router is not None or self.inference_engine is not None):
             steps = self._plan_with_model(task_clean, full_context)
 
         # Fallback to direct conversational response step if no tool needed
@@ -387,7 +391,10 @@ class Planner:
                 f"{context}\n"
                 "Provide a single concise action to take."
             )
-            resp = self.inference_engine.ask(prompt)
+            if self.model_router is not None:
+                resp = self.model_router.ask_agent(prompt, capability="chat")
+            else:
+                resp = self.inference_engine.ask(prompt)
             if resp and getattr(resp, "text", None):
                 return [
                     PlanStep(

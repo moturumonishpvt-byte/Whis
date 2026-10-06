@@ -24,6 +24,7 @@ from app.ai.router import (
     RouterError,
     RouterResponse,
     RoutingPolicy,
+    resolve_capability,
 )
 
 
@@ -367,6 +368,96 @@ class TestRouterCloudAvailability(unittest.TestCase):
     def test_31_cloud_available_false_with_unavailable_adapter(self) -> None:
         router = ModelRouter(cloud_adapter=_UnavailableCloudAdapter())
         self.assertFalse(router.cloud_available())
+
+
+class TestRoutingModesAndCapabilities(unittest.TestCase):
+
+    def test_capability_mapping_selects_expected_local_models(self) -> None:
+        expected = {
+            "chat": "qwen3.5-4b",
+            "conversation": "qwen3.5-4b",
+            "fast_reasoning": "lfm2.5-thinking-1.2b",
+            "code": "qwen3-coder-30b",
+            "coding": "qwen3-coder-30b",
+            "vision": "qwen3-vl-4b",
+            "ocr": "glm-ocr",
+            "complex_reasoning": "qwen3.5-4b",
+        }
+        for capability, model_id in expected.items():
+            with self.subTest(capability=capability):
+                self.assertEqual(resolve_capability(capability)[0], model_id)
+                engine = _mock_engine()
+                router = ModelRouter(inference_engine=engine)
+                response = router.route(
+                    "test", capability=capability, policy=RoutingPolicy.PRIVATE
+                )
+                self.assertEqual(engine.generate.call_args.kwargs["model_id"], model_id)
+                self.assertEqual(response.decision.backend, "local")
+
+    def test_private_and_fast_are_local_and_complex_reasoning_prefers_cloud(self) -> None:
+        private_cloud = MagicMock(spec=CloudAdapter)
+        private_cloud.is_available.return_value = True
+        private_engine = _mock_engine()
+        private_router = ModelRouter(
+            inference_engine=private_engine,
+            cloud_adapter=private_cloud,
+        )
+
+        private_response = private_router.route(
+            "private", capability="complex_reasoning", policy=RoutingPolicy.PRIVATE
+        )
+        self.assertEqual(private_response.decision.backend, "local")
+        self.assertEqual(private_response.decision.policy, RoutingPolicy.PRIVATE)
+        self.assertEqual(private_engine.generate.call_args.kwargs["model_id"], "qwen3.5-4b")
+        private_cloud.is_available.assert_not_called()
+        private_cloud.generate.assert_not_called()
+
+        engine = _mock_engine()
+        cloud = _AlwaysAvailableCloudAdapter(text="cloud reasoning")
+        router = ModelRouter(inference_engine=engine, cloud_adapter=cloud)
+        fast_response = router.route("quick", policy=RoutingPolicy.FAST)
+        self.assertEqual(fast_response.decision.policy, RoutingPolicy.FAST)
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "lfm2.5-thinking-1.2b")
+        self.assertEqual(engine.generate.call_count, 1)
+
+        agent_response = router.ask_agent("reason", capability="complex_reasoning")
+        self.assertEqual(agent_response.decision.backend, "cloud")
+        self.assertEqual(agent_response.decision.policy, RoutingPolicy.AGENT)
+        auto_response = router.route(
+            "reason", capability="complex_reasoning", policy=RoutingPolicy.AUTO
+        )
+        self.assertEqual(auto_response.decision.backend, "cloud")
+        self.assertEqual(auto_response.decision.policy, RoutingPolicy.AUTO)
+
+    def test_best_prefers_cloud_and_falls_back_to_local(self) -> None:
+        cloud = _AlwaysAvailableCloudAdapter(text="best cloud answer")
+        router = ModelRouter(inference_engine=_mock_engine(), cloud_adapter=cloud)
+        cloud_response = router.route("best", policy=RoutingPolicy.BEST)
+        self.assertEqual(cloud_response.decision.backend, "cloud")
+        self.assertEqual(cloud_response.decision.policy, RoutingPolicy.BEST)
+
+        local_router = ModelRouter(
+            inference_engine=_mock_engine("local fallback"),
+            cloud_adapter=_UnavailableCloudAdapter(),
+        )
+        local_response = local_router.route(
+            "best", capability="conversation", policy=RoutingPolicy.BEST
+        )
+        self.assertEqual(local_response.decision.backend, "local")
+        self.assertEqual(
+            local_router.engine.generate.call_args.kwargs["model_id"],
+            "qwen3.5-4b",
+        )
+
+    def test_agent_complex_reasoning_falls_back_locally_on_cloud_failure(self) -> None:
+        engine = _mock_engine("local fallback")
+        router = ModelRouter(
+            inference_engine=engine,
+            cloud_adapter=_AlwaysAvailableCloudAdapter(fail=True),
+        )
+        response = router.ask_agent("reason", capability="complex_reasoning")
+        self.assertEqual(response.decision.backend, "local")
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "qwen3.5-4b")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

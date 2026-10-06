@@ -3,10 +3,14 @@
 Decides whether an inference request should be served by the local model
 (InferenceEngine) or an optional cloud provider (CloudAdapter).
 
-Routing policy:
+Routing policies:
     LOCAL   – always use local model, never cloud.
     CLOUD   – always use cloud adapter (raises if unavailable).
     AUTO    – prefer local; fall back to cloud if local fails and cloud is available.
+    FAST    – always local; selects the fastest/smallest capable local model.
+    PRIVATE – always local; cloud is explicitly forbidden even if available.
+    BEST    – cloud first for quality; falls back to local if cloud is unavailable or fails.
+    AGENT   – AUTO with deterministic capability routing for Agent tasks.
 
 The router never modifies the local model lifecycle — it delegates fully to
 InferenceEngine and CloudAdapter, which own their respective resources.
@@ -48,13 +52,57 @@ logger = logging.getLogger(__name__)
 class RoutingPolicy(str, Enum):
     """Routing decision policy."""
 
-    LOCAL = "local"    # Always use local model.
-    CLOUD = "cloud"    # Always use cloud (fail hard if unavailable).
-    AUTO = "auto"      # Local first; cloud fallback on local failure.
+    LOCAL   = "local"    # Always use local model.
+    CLOUD   = "cloud"    # Always use cloud (fail hard if unavailable).
+    AUTO    = "auto"     # Local first; cloud fallback on local failure.
+    FAST    = "fast"     # Always local; prefers smallest/fastest model.
+    PRIVATE = "private"  # Always local; cloud is EXPLICITLY forbidden.
+    BEST    = "best"     # Cloud first for quality; local fallback.
+    AGENT   = "agent"    # AUTO with deterministic capability routing.
 
 
 class RouterError(WHISError):
     """Raised when routing fails on all available backends."""
+
+
+class PrivacyViolationError(RouterError):
+    """Raised when PRIVATE policy would have sent data to cloud."""
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Deterministic router-level capability → (model_id, routing_hint) map
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Maps capability string → (local_model_id, preferred_policy)
+# "complex_reasoning" prefers cloud when configured.
+ROUTER_CAPABILITY_MAP: dict[str, tuple[str, RoutingPolicy]] = {
+    "chat":             ("qwen3.5-4b",            RoutingPolicy.LOCAL),
+    "conversation":     ("qwen3.5-4b",            RoutingPolicy.LOCAL),
+    "fast_reasoning":   ("lfm2.5-thinking-1.2b",  RoutingPolicy.LOCAL),
+    "code":             ("qwen3-coder-30b",        RoutingPolicy.LOCAL),
+    "coding":           ("qwen3-coder-30b",        RoutingPolicy.LOCAL),
+    "vision":           ("qwen3-vl-4b",            RoutingPolicy.LOCAL),
+    "ocr":              ("glm-ocr",                RoutingPolicy.LOCAL),
+    "complex_reasoning":("qwen3.5-4b",            RoutingPolicy.AUTO),  # cloud when available
+}
+
+
+def resolve_capability(
+    capability: str,
+    cloud_available: bool = False,
+) -> tuple[str, RoutingPolicy]:
+    """Return (local_model_id, effective_policy) for a capability string.
+
+    For capabilities that prefer cloud (e.g. complex_reasoning), returns
+    RoutingPolicy.AUTO when cloud is available, LOCAL otherwise.
+    """
+    entry = ROUTER_CAPABILITY_MAP.get(capability.lower())
+    if entry is None:
+        return ("qwen3.5-4b", RoutingPolicy.LOCAL)
+    model_id, preferred_policy = entry
+    if preferred_policy == RoutingPolicy.AUTO and not cloud_available:
+        return (model_id, RoutingPolicy.LOCAL)
+    return (model_id, preferred_policy)
 
 
 @dataclass(frozen=True)
@@ -64,6 +112,7 @@ class RouteDecision:
     backend: str               # "local" or "cloud"
     policy: RoutingPolicy
     reason: str
+    model_id: Optional[str] = None
     fallback_used: bool = False
 
 
@@ -95,11 +144,9 @@ class ModelRouter:
                             if not provided.
         cloud_adapter:      CloudAdapter for cloud routing.  Defaults to
                             NullCloudAdapter (cloud routing disabled).
-        policy:             Default routing policy (LOCAL / CLOUD / AUTO).
-        prefer_local_below_tokens: AUTO policy only — if the estimated prompt
-                            length is above this character count, the router
-                            considers offloading to cloud.  Set to 0 to always
-                            use the policy without length heuristics.
+        policy:             Default routing policy.
+        prefer_local_below_chars: AUTO policy only — prompts above this
+                            character count are considered for cloud routing.
     """
 
     def __init__(
@@ -155,6 +202,157 @@ class ModelRouter:
 
         active_policy = policy if policy is not None else self.policy
         t_start = time.monotonic()
+        capability_policy = RoutingPolicy.LOCAL
+        if capability:
+            check_capability_cloud = (
+                capability.lower() == "complex_reasoning"
+                and active_policy in {RoutingPolicy.AUTO, RoutingPolicy.AGENT}
+            )
+            capability_model, capability_policy = resolve_capability(
+                capability,
+                cloud_available=(
+                    self.cloud.is_available() if check_capability_cloud else False
+                ),
+            )
+            if model_id is None:
+                model_id = capability_model
+
+        # PRIVATE: hard guard — cloud must never be called.
+        if active_policy == RoutingPolicy.PRIVATE:
+            return self._route_local(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                t_start=t_start,
+                reason="Policy=PRIVATE: local only; cloud forbidden.",
+                decision_policy=RoutingPolicy.PRIVATE,
+                **kwargs,
+            )
+
+        # FAST: local, smallest capable model (use capability map, stay local).
+        if active_policy == RoutingPolicy.FAST:
+            if model_id is None:
+                model_id = "lfm2.5-thinking-1.2b"
+            return self._route_local(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                t_start=t_start,
+                reason="Policy=FAST: local model for minimum latency.",
+                decision_policy=RoutingPolicy.FAST,
+                **kwargs,
+            )
+
+        # BEST: cloud first; local fallback.
+        if active_policy == RoutingPolicy.BEST:
+            if self.cloud.is_available():
+                try:
+                    return self._route_cloud(
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        cloud_model_id=cloud_model_id,
+                        max_tokens=max_tokens,
+                        t_start=t_start,
+                        reason="Policy=BEST: cloud preferred for quality.",
+                        decision_policy=RoutingPolicy.BEST,
+                    )
+                except RouterError as exc:
+                    logger.warning("Policy=BEST cloud request failed; using local: %s", exc)
+            return self._route_local(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                t_start=t_start,
+                reason="Policy=BEST: cloud unavailable or failed; falling back to local.",
+                decision_policy=RoutingPolicy.BEST,
+                **kwargs,
+            )
+
+        # AGENT: AUTO with deterministic capability routing.
+        if active_policy == RoutingPolicy.AGENT:
+            if capability_policy == RoutingPolicy.AUTO and self.cloud.is_available():
+                try:
+                    return self._route_cloud(
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        cloud_model_id=cloud_model_id,
+                        max_tokens=max_tokens,
+                        t_start=t_start,
+                        reason=f"Policy=AGENT: capability '{capability}' prefers cloud.",
+                        decision_policy=RoutingPolicy.AGENT,
+                    )
+                except RouterError as exc:
+                    logger.warning("AGENT cloud request failed; using local: %s", exc)
+                    return self._route_local(
+                        prompt=prompt,
+                        model_id=model_id,
+                        system_prompt=system_prompt,
+                        capability=capability,
+                        t_start=t_start,
+                        reason=f"Policy=AGENT: cloud request failed; local fallback for '{capability}'.",
+                        decision_policy=RoutingPolicy.AGENT,
+                        **kwargs,
+                    )
+            if capability:
+                return self._route_local(
+                    prompt=prompt,
+                    model_id=model_id,
+                    system_prompt=system_prompt,
+                    capability=capability,
+                    t_start=t_start,
+                    reason=f"Policy=AGENT: capability '{capability}' → local model '{model_id}'.",
+                    decision_policy=RoutingPolicy.AGENT,
+                    **kwargs,
+                )
+            # Fall through to AUTO behaviour
+            return self._route_auto(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                cloud_model_id=cloud_model_id,
+                max_tokens=max_tokens,
+                t_start=t_start,
+                **kwargs,
+            )
+
+        if active_policy == RoutingPolicy.AUTO and capability_policy == RoutingPolicy.AUTO:
+            if self.cloud.is_available():
+                try:
+                    return self._route_cloud(
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        cloud_model_id=cloud_model_id,
+                        max_tokens=max_tokens,
+                        t_start=t_start,
+                        reason=f"AUTO: capability '{capability}' prefers cloud.",
+                        decision_policy=RoutingPolicy.AUTO,
+                    )
+                except RouterError as exc:
+                    logger.warning("AUTO capability cloud request failed; using local: %s", exc)
+                    return self._route_local(
+                        prompt=prompt,
+                        model_id=model_id,
+                        system_prompt=system_prompt,
+                        capability=capability,
+                        t_start=t_start,
+                        reason=f"AUTO: cloud request failed; local fallback for '{capability}'.",
+                        decision_policy=RoutingPolicy.AUTO,
+                        **kwargs,
+                    )
+            return self._route_local(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                t_start=t_start,
+                reason=f"AUTO: cloud unavailable; local fallback for '{capability}'.",
+                decision_policy=RoutingPolicy.AUTO,
+                **kwargs,
+            )
 
         if active_policy == RoutingPolicy.LOCAL:
             return self._route_local(
@@ -177,7 +375,7 @@ class ModelRouter:
                 reason="Policy=CLOUD: using cloud provider.",
             )
 
-        # AUTO: apply length heuristic then try local first
+        # AUTO (default): apply length heuristic then try local first
         return self._route_auto(
             prompt=prompt,
             model_id=model_id,
@@ -197,6 +395,35 @@ class ModelRouter:
         """Update the default routing policy."""
         self.policy = policy
 
+    def ask_agent(
+        self,
+        prompt: str,
+        capability: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        **kwargs: Any,
+    ) -> RouterResponse:
+        """Integration hook for Stage 8 Agent execution.
+
+        Routes using AGENT policy so the agent benefits from deterministic
+        capability mapping without needing to know router internals.
+
+        Args:
+            prompt:        Agent task or question.
+            capability:    Optional capability hint (e.g. 'chat', 'code', 'vision').
+            system_prompt: Optional system instruction.
+            **kwargs:      Forwarded to local InferenceEngine.generate().
+
+        Returns:
+            RouterResponse from the appropriate backend.
+        """
+        return self.route(
+            prompt=prompt,
+            capability=capability,
+            system_prompt=system_prompt,
+            policy=RoutingPolicy.AGENT,
+            **kwargs,
+        )
+
     # ──────────────────────────────────────────────────────────────────────
     # Internal routing helpers
     # ──────────────────────────────────────────────────────────────────────
@@ -209,11 +436,12 @@ class ModelRouter:
         capability: Optional[str],
         t_start: float,
         reason: str,
+        decision_policy: RoutingPolicy = RoutingPolicy.LOCAL,
         **kwargs: Any,
     ) -> RouterResponse:
         decision = RouteDecision(
             backend="local",
-            policy=RoutingPolicy.LOCAL,
+            policy=decision_policy,
             reason=reason,
         )
         try:
@@ -246,6 +474,7 @@ class ModelRouter:
         t_start: float,
         reason: str,
         fallback_used: bool = False,
+        decision_policy: Optional[RoutingPolicy] = None,
     ) -> RouterResponse:
         if not self.cloud.is_available():
             elapsed = time.monotonic() - t_start
@@ -254,7 +483,9 @@ class ModelRouter:
             )
         decision = RouteDecision(
             backend="cloud",
-            policy=RoutingPolicy.CLOUD if not fallback_used else RoutingPolicy.AUTO,
+            policy=decision_policy or (
+                RoutingPolicy.CLOUD if not fallback_used else RoutingPolicy.AUTO
+            ),
             reason=reason,
             fallback_used=fallback_used,
         )

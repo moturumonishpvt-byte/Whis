@@ -242,8 +242,19 @@ class TestAgentSubsystem(unittest.TestCase):
         mock_memory.recall.assert_called_once()
         self.assertIn("User prefers markdown files.", plan.context or "")
 
-    # 12. Vision step routing
-    def test_12_vision_step_routing(self) -> None:
+    def test_12_planner_can_request_agent_routing(self) -> None:
+        """Open-ended agent planning can use the Stage 9 router."""
+        mock_router = MagicMock()
+        mock_router.ask_agent.return_value.text = "A concise plan."
+        planner = Planner(model_router=mock_router)
+
+        plan = planner.create_plan("Explain binary search.")
+
+        mock_router.ask_agent.assert_called_once()
+        self.assertEqual(plan.steps[0].arguments["model_response"], "A concise plan.")
+
+    # 13. Vision step routing
+    def test_13_vision_step_routing(self) -> None:
         """Agent routes vision steps on-demand to VisionEngine."""
         mock_vision = MagicMock()
         mock_vision.extract_text.return_value = MagicMock(success=True, text="Extracted OCR Text")
@@ -255,8 +266,8 @@ class TestAgentSubsystem(unittest.TestCase):
         mock_vision.extract_text.assert_called_once()
         self.assertIn("Extracted OCR Text", result.final_response)
 
-    # 13. No infinite loop on repeating failure
-    def test_13_no_infinite_loop_on_repeating_failure(self) -> None:
+    # 14. No infinite loop on repeating failure
+    def test_14_no_infinite_loop_on_repeating_failure(self) -> None:
         """Agent halts execution immediately after max retries without entering infinite loop."""
         registry = ToolRegistry()
         always_fail = FunctionalTool(
@@ -274,8 +285,8 @@ class TestAgentSubsystem(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertLess(t_elapsed, 4.0)
 
-    # 14. No direct subprocess invocation in agent modules
-    def test_14_no_direct_subprocess_in_agent_layer(self) -> None:
+    # 15. No direct subprocess invocation in agent modules
+    def test_15_no_direct_subprocess_in_agent_layer(self) -> None:
         """Agent codebase must not directly execute subprocesses or shell commands."""
         agent_dir = Path("app/agents")
         for py_file in agent_dir.glob("*.py"):

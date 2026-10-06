@@ -10,10 +10,13 @@ from app.ai.cloud import (
 )
 from app.ai.router import (
     ModelRouter,
+    PrivacyViolationError,
     RouteDecision,
     RouterError,
     RouterResponse,
     RoutingPolicy,
+    ROUTER_CAPABILITY_MAP,
+    resolve_capability,
 )
 from app.ai.cache import (
     CacheState,
@@ -106,10 +109,13 @@ __all__ = [
     "ModelRouter",
     "NullCloudAdapter",
     "OpenAIAdapter",
+    "PrivacyViolationError",
     "RouteDecision",
     "RouterError",
     "RouterResponse",
     "RoutingPolicy",
+    "ROUTER_CAPABILITY_MAP",
+    "resolve_capability",
     "CHARS_PER_TOKEN_ESTIMATE",
     "CacheState",
     "ContextBudget",
