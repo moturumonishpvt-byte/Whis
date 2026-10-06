@@ -12,6 +12,7 @@ from enum import Enum
 import logging
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -610,6 +611,13 @@ class LlamaCppRuntime(RuntimeAdapter):
             clean_p = prompt.replace("<image>\n", "").replace("<image>", "").strip()
             if clean_p and cleaned.startswith(clean_p):
                 cleaned = cleaned[len(clean_p) :].strip()
+
+        if cleaned.lstrip().startswith("User:"):
+            assistant_labels = list(
+                re.finditer(r"(?im)^\s*Assistant:\s*", cleaned)
+            )
+            if assistant_labels:
+                cleaned = cleaned[assistant_labels[-1].end():].strip()
 
         return cleaned
 

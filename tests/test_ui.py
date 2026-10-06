@@ -342,6 +342,25 @@ class TestDesktopUI(unittest.TestCase):
         self.assertNotIn("secret reasoning", result)
         self.assertIn("without a separate final answer", result)
 
+    def test_prompt_template_echo_is_removed_from_assistant_text(self) -> None:
+        echoed = (
+            "User: Explain binary search in one paragraph.\n"
+            "Assistant:\n"
+            "Binary search is a method for finding a target in sorted data "
+            "by repeatedly halving the search range."
+        )
+
+        self.assertEqual(
+            sanitize_assistant_text(echoed),
+            "Binary search is a method for finding a target in sorted data "
+            "by repeatedly halving the search range.",
+        )
+
+    def test_normal_assistant_text_is_preserved(self) -> None:
+        answer = "Binary search is efficient on sorted data."
+
+        self.assertEqual(sanitize_assistant_text(answer), answer)
+
 
 if __name__ == "__main__":
     unittest.main()

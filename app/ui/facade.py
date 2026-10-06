@@ -21,11 +21,18 @@ _PRIVATE_REASONING_MARKERS = ("[start thinking]", "<think>", "<analysis>")
 _FINAL_ANSWER_HEADER = re.compile(
     r"(?im)^\s*(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
 )
+_ASSISTANT_TURN = re.compile(r"(?im)^\s*Assistant:\s*")
 _REASONING_END_MARKERS = ("</think>", "</analysis>", "[/think]", "[/analysis]")
 
 
 def sanitize_assistant_text(text: str) -> str:
-    """Hide explicitly marked reasoning unless the model supplies a final answer."""
+    """Remove echoed prompt turns and hide explicitly marked reasoning."""
+    text = text.strip()
+    if text.lower().startswith("user:"):
+        assistant_turns = list(_ASSISTANT_TURN.finditer(text))
+        if assistant_turns:
+            text = text[assistant_turns[-1].end():].strip()
+
     lowered = text.lower()
     marker_positions = [
         position

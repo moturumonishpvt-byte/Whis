@@ -257,6 +257,27 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertEqual(response.text, "4")
         self.assertEqual(len(self.runtime.generate_calls), 1)
 
+    def test_lfm_reasoning_is_reduced_to_concise_final_answer(self) -> None:
+        self.runtime.mock_output = (
+            "Okay, let me reason through the arithmetic step by step.\n"
+            "The answer is 4."
+        )
+
+        response = self.engine.generate(
+            "What is 2+2?",
+            model_id="lfm2.5-thinking-1.2b",
+        )
+
+        self.assertEqual(response.text, "4")
+
+    def test_normal_answer_is_preserved(self) -> None:
+        answer = "Binary search repeatedly halves the sorted search interval."
+        self.runtime.mock_output = answer
+
+        response = self.engine.ask("Explain binary search.")
+
+        self.assertEqual(response.text, answer)
+
     def test_thinking_only_recovery_fails_clearly_after_one_attempt(self) -> None:
         reasoning_only = InferenceResult(
             text="[Start thinking]\nprivate reasoning",

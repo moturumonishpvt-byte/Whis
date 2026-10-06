@@ -47,12 +47,20 @@ from app.core.exceptions import WHISError
 logger = logging.getLogger(__name__)
 _THINKING_PREFIX = re.compile(
     r"^\s*(?:\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
-    r"okay, let me (?:think|process)|let me (?:think|process|reason)|"
+    r"okay, let me (?:think|process|reason)|let me (?:think|process|reason)|"
     r"the user asks\b|first,? considering\b|we need to (?:answer|respond)\b)",
+    re.IGNORECASE,
+)
+_REASONING_CONTENT = re.compile(
+    r"\b(?:reason(?:ing)?|thinking|the user|user query|prompt|let me|"
+    r"we need to|considering)\b",
     re.IGNORECASE,
 )
 _FINAL_ANSWER_HEADER = re.compile(
     r"(?im)^\s*(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
+)
+_FINAL_ANSWER_CLAIM = re.compile(
+    r"(?i)\b(?:the )?(?:final )?answer is\s+(.{1,120}?)\s*[.!]?\s*$"
 )
 _THINKING_END = re.compile(r"</think>|</analysis>|\[/think\]|\[/analysis\]", re.IGNORECASE)
 
@@ -102,6 +110,19 @@ def _final_answer_or_none(text: str) -> Optional[str]:
     if answer_header is not None:
         return text[answer_header.end():].strip() or None
     if _THINKING_PREFIX.match(text):
+        final_claims = list(_FINAL_ANSWER_CLAIM.finditer(text))
+        if final_claims:
+            return final_claims[-1].group(1).strip() or None
+        final_line = next(
+            (line.strip() for line in reversed(text.splitlines()) if line.strip()),
+            "",
+        )
+        if (
+            final_line
+            and len(final_line) <= 120
+            and not _REASONING_CONTENT.search(final_line)
+        ):
+            return final_line
         return None
     return text.strip()
 

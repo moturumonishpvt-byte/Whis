@@ -340,6 +340,21 @@ class TestRuntimeAdapter(unittest.TestCase):
         cleaned = LlamaCppRuntime._clean_output(raw)
         self.assertEqual(cleaned, "This is the actual model answer.")
 
+    def test_clean_output_removes_echoed_user_assistant_turns(self) -> None:
+        raw = (
+            "User: Explain binary search in one paragraph.\n"
+            "Assistant: Here is a concise explanation.\n"
+            "User: Explain binary search in one paragraph.\n"
+            "Assistant: Binary search repeatedly halves a sorted search interval."
+        )
+
+        cleaned = LlamaCppRuntime._clean_output(raw)
+
+        self.assertEqual(
+            cleaned,
+            "Binary search repeatedly halves a sorted search interval.",
+        )
+
     @patch("subprocess.run")
     def test_generate_success_mocked(self, mock_run: MagicMock) -> None:
         """Test successful one-shot inference execution with mocked subprocess."""
