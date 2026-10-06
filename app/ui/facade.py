@@ -188,10 +188,30 @@ class WHISApplication:
             raise RuntimeError("Voice input is disabled in WHIS settings.")
         return self.audio_manager.transcribe(audio_path)
 
+    def listen_once(self) -> SpeechResult:
+        if not self.settings.voice_enabled:
+            raise RuntimeError("Voice input is disabled in WHIS settings.")
+        return self.audio_manager.listen_once()
+
     def speak(self, text: str) -> SpeechSynthesisResult:
         if not self.settings.tts_enabled:
             raise RuntimeError("Voice output is disabled in WHIS settings.")
-        return self.audio_manager.speak(text)
+        cleaned_text = sanitize_assistant_text(text)
+        if cleaned_text.startswith("The model returned internal reasoning"):
+            return SpeechSynthesisResult(
+                success=False,
+                text=text,
+                backend="kokoro",
+                error="No final response is available for speech.",
+            )
+        return self.audio_manager.speak(cleaned_text)
+
+    def stop_speaking(self) -> None:
+        self.audio_manager.stop_speaking()
+
+    @property
+    def is_speaking(self) -> bool:
+        return self.audio_manager.is_speaking
 
     def memory_summary(self, limit: int = 20) -> MemorySummary:
         records = self.memory_manager.list_memories()
@@ -211,7 +231,7 @@ class WHISApplication:
             )
         memory_count = self.memory_manager.count()
         voice_status = (
-            "recording selection enabled"
+            "microphone enabled"
             if self.settings.voice_enabled
             else "disabled"
         )
@@ -234,6 +254,7 @@ class WHISApplication:
         if self._closed:
             return
         self._closed = True
+        self.audio_manager.close()
         if self._owns_memory:
             self.memory_manager.storage.close()
 

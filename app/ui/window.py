@@ -6,7 +6,7 @@ import logging
 from queue import Empty, Queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from app.ai.router import RoutingPolicy
@@ -14,10 +14,6 @@ from app.ui.facade import ChatReply, WHISApplication
 from app.ui.settings import UISettings
 
 logger = logging.getLogger(__name__)
-_AUDIO_FILE_TYPES = (
-    ("Audio recordings", "*.wav *.mp3 *.ogg *.flac *.m4a *.webm"),
-    ("All files", "*.*"),
-)
 
 
 def format_reply(reply: ChatReply) -> str:
@@ -41,6 +37,7 @@ class MainWindow:
         self._events: Queue[tuple[str, object]] = Queue()
         self._cancel_event: Optional[threading.Event] = None
         self._busy = False
+        self._speech_active = False
         self._closing = False
         self._closed = False
         self._workers: set[threading.Thread] = set()
@@ -186,13 +183,15 @@ class MainWindow:
         self._start_worker(worker)
 
     def _speak_in_background(self, text: str) -> None:
+        self._events.put(("speech_started", None))
+
         def worker() -> None:
             try:
                 result = self.application.speak(text)
-                self._events.put(("speech", result.success))
+                self._events.put(("speech", (result.success, result.error)))
             except Exception:
                 logger.exception("WHIS voice output failed.")
-                self._events.put(("speech", False))
+                self._events.put(("speech", (False, None)))
 
         self._start_worker(worker)
 
@@ -202,19 +201,17 @@ class MainWindow:
         if not self.application.settings.voice_enabled:
             messagebox.showinfo("Voice input", "Voice input is disabled in Settings.", parent=self.root)
             return
-        audio_path = filedialog.askopenfilename(
-            parent=self.root,
-            title="Choose an audio recording to transcribe",
-            filetypes=_AUDIO_FILE_TYPES,
-        )
-        if not audio_path:
-            return
-        self.activity_var.set("Transcribing selected recording...")
+        self._busy = True
+        cancel_event = threading.Event()
+        self._cancel_event = cancel_event
+        self.send_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.activity_var.set("Listening...")
 
         def worker() -> None:
             try:
-                result = self.application.transcribe(audio_path)
-                self._events.put(("transcription", result))
+                result = self.application.listen_once()
+                self._events.put(("transcription", (result, cancel_event)))
             except Exception:
                 logger.exception("WHIS speech transcription failed.")
                 self._events.put(("error", "Transcription failed. Check the WHIS log for details."))
@@ -222,9 +219,17 @@ class MainWindow:
         self._start_worker(worker)
 
     def cancel_request(self) -> None:
+        if self._speech_active:
+            self.application.stop_speaking()
+            self._speech_active = False
+            self.activity_var.set("Speech stopped")
+            if not self._busy:
+                self.stop_button.configure(state="disabled")
+            return
         if self._cancel_event is None or not self._busy:
             return
         self._cancel_event.set()
+        self.application.stop_speaking()
         self.activity_var.set("Cancel requested; waiting for the current backend call to finish...")
         self.stop_button.configure(state="disabled")
 
@@ -256,8 +261,10 @@ class MainWindow:
                     self._append_conversation(f"WHIS:\n{payload}")
                     self.activity_var.set("Request failed")
                 elif kind == "transcription":
-                    result = payload
-                    if result.success and result.text:
+                    result, cancel_event = payload
+                    if cancel_event.is_set():
+                        self.activity_var.set("Listening canceled")
+                    elif result.success and result.text:
                         self.input_var.set(result.text)
                         self.input.focus_set()
                         self.activity_var.set(f"Transcribed with {result.backend}")
@@ -265,8 +272,24 @@ class MainWindow:
                         self.activity_var.set("Transcription unavailable")
                         detail = result.limitation or result.error or "No speech was recognized."
                         messagebox.showinfo("Voice input unavailable", detail, parent=self.root)
+                    self._finish_request(cancel_event)
                 elif kind == "speech":
-                    self.activity_var.set("Voice response played" if payload else "Voice response failed")
+                    speech_success, speech_error = payload
+                    self._speech_active = False
+                    if not self._busy:
+                        self.stop_button.configure(state="disabled")
+                    if speech_error == "Speech was cancelled.":
+                        self.activity_var.set("Speech stopped")
+                    else:
+                        self.activity_var.set(
+                            "Voice response played"
+                            if speech_success
+                            else "Voice response failed"
+                        )
+                elif kind == "speech_started":
+                    self._speech_active = True
+                    self.stop_button.configure(state="normal")
+                    self.activity_var.set("Speaking response...")
                 elif kind == "activity":
                     self.activity_var.set(str(payload))
                     self._refresh_status()
@@ -458,6 +481,7 @@ class MainWindow:
         self._closing = True
         if self._cancel_event is not None:
             self._cancel_event.set()
+        self.application.stop_speaking()
         self.activity_var.set("Closing after the current backend operation finishes...")
         self._finish_close_when_idle()
 

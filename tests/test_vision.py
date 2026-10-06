@@ -669,21 +669,29 @@ class TestAudioManager(unittest.TestCase):
         self.assertIsNotNone(am)
 
     def test_audio_manager_has_required_methods(self):
-        """AudioManager must expose transcribe() and speak()."""
+        """AudioManager exposes file and microphone STT plus TTS controls."""
         from app.audio import AudioManager
         am = AudioManager()
         self.assertTrue(callable(am.transcribe))
+        self.assertTrue(callable(am.listen_once))
         self.assertTrue(callable(am.speak))
+        self.assertTrue(callable(am.stop_speaking))
+        self.assertTrue(hasattr(am, "is_speaking"))
 
     def test_audio_manager_speak_delegates(self):
-        """AudioManager.speak() must delegate to text_to_speech.speak()."""
+        """AudioManager.speak() must delegate to its Kokoro service."""
         from app.audio import AudioManager
 
-        with patch("app.audio.audio_manager.speak") as mock_speak:
-            mock_speak.return_value = MagicMock(success=True)
-            am = AudioManager()
-            am.speak("Test delegation.")
-            mock_speak.assert_called_once()
+        tts = MagicMock()
+        tts.speak.return_value = MagicMock(success=True)
+        am = AudioManager(tts_service=tts)
+        am.speak("Test delegation.")
+        tts.speak.assert_called_once_with(
+            text="Test delegation.",
+            output_path=None,
+            rate=0,
+            volume=100,
+        )
 
     def test_audio_manager_transcribe_delegates(self):
         """AudioManager.transcribe() must delegate to speech_to_text.transcribe()."""

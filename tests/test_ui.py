@@ -208,19 +208,18 @@ class TestDesktopUI(unittest.TestCase):
             self.assertTrue(app.delete_memory("memory-id"))
         memory.delete.assert_called_once_with("memory-id")
 
-    def test_voice_button_selects_recording_and_fills_chat_input(self) -> None:
-        self.application.transcribe.return_value = SpeechResult(
+    def test_voice_button_records_and_fills_chat_input(self) -> None:
+        self.application.listen_once.return_value = SpeechResult(
             success=True,
             text="Tell me a joke",
-            backend="vosk",
+            backend="whisper.cpp",
         )
         window = self._window()
-        with patch("app.ui.window.filedialog.askopenfilename", return_value="speech.wav"):
-            window.start_voice_input()
-            self._wait_for_workers(window)
-            window._poll_events()
+        window.start_voice_input()
+        self._wait_for_workers(window)
+        window._poll_events()
 
-        self.application.transcribe.assert_called_once_with("speech.wav")
+        self.application.listen_once.assert_called_once_with()
         self.assertEqual(window.input_var.get(), "Tell me a joke")
 
     def test_voice_transcription_delegates_to_audio_manager(self) -> None:
@@ -236,6 +235,22 @@ class TestDesktopUI(unittest.TestCase):
 
         self.assertEqual(result.text, "captured")
         audio.transcribe.assert_called_once_with("chosen.wav")
+
+    def test_listen_once_delegates_to_audio_manager(self) -> None:
+        audio = MagicMock()
+        audio.listen_once.return_value = SpeechResult(
+            success=True, text="hello", backend="whisper.cpp"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            result = app.listen_once()
+
+        self.assertEqual(result.text, "hello")
+        audio.listen_once.assert_called_once_with()
 
     def test_voice_disabled_setting_blocks_transcription(self) -> None:
         audio = MagicMock()
@@ -264,6 +279,35 @@ class TestDesktopUI(unittest.TestCase):
 
         self.assertTrue(result.success)
         audio.speak.assert_called_once_with("Hello")
+
+    def test_speech_output_strips_reasoning_before_audio_manager(self) -> None:
+        audio = MagicMock()
+        audio.speak.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            result = app.speak("[Start thinking]\nprivate reasoning\nFinal Answer: 4")
+
+        self.assertTrue(result.success)
+        audio.speak.assert_called_once_with("4")
+
+    def test_internal_reasoning_without_answer_is_not_sent_to_tts(self) -> None:
+        audio = MagicMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            result = app.speak("[Start thinking]\nprivate reasoning")
+
+        self.assertFalse(result.success)
+        audio.speak.assert_not_called()
 
     def test_agent_reply_exposes_only_compact_activity(self) -> None:
         agent = MagicMock()

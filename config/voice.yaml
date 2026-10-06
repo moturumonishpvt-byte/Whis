@@ -1,0 +1,13 @@
+microphone_device: null
+recording_duration_seconds: 5.0
+whisper_executable_path: runtime/whisper/whisper.cpp-1.9.4/build/bin/Release/whisper-cli.exe
+whisper_model_path: models/whisper/ggml-base.en.bin
+whisper_threads: 4
+kokoro_python_executable_path: .tts-venv/Scripts/python.exe
+kokoro_voice: bm_george
+kokoro_language: b
+kokoro_sample_rate: 24000
+audio_output_device: null
+voice_enabled: true
+tts_enabled: true
+synthesis_timeout_seconds: 120.0
