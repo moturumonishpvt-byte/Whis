@@ -1,1 +1,483 @@
-"""Application window integration."""
+"""Tkinter desktop window for WHIS."""
+
+from __future__ import annotations
+
+import logging
+from queue import Empty, Queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from typing import Callable, Optional
+
+from app.ai.router import RoutingPolicy
+from app.ui.facade import ChatReply, WHISApplication
+from app.ui.settings import UISettings
+
+logger = logging.getLogger(__name__)
+_AUDIO_FILE_TYPES = (
+    ("Audio recordings", "*.wav *.mp3 *.ogg *.flac *.m4a *.webm"),
+    ("All files", "*.*"),
+)
+
+
+def format_reply(reply: ChatReply) -> str:
+    """Format a backend reply with concise model provenance."""
+    provenance = reply.backend
+    if reply.model_id:
+        provenance = f"{provenance} · {reply.model_id}"
+    return f"WHIS ({provenance}):\n{reply.text}"
+
+
+class MainWindow:
+    """Desktop presentation layer; all WHIS operations go through the facade."""
+
+    def __init__(
+        self,
+        root: Optional[tk.Tk] = None,
+        application: Optional[WHISApplication] = None,
+    ) -> None:
+        self.root = root if root is not None else tk.Tk()
+        self.application = application or WHISApplication()
+        self._events: Queue[tuple[str, object]] = Queue()
+        self._cancel_event: Optional[threading.Event] = None
+        self._busy = False
+        self._closing = False
+        self._closed = False
+        self._workers: set[threading.Thread] = set()
+        self._workers_lock = threading.Lock()
+        self._memory_records: list[object] = []
+
+        self.root.title("WHIS")
+        self.root.geometry("920x680")
+        self.root.minsize(640, 480)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self._build_widgets()
+        self._refresh_status()
+        self.root.after(100, self._poll_events)
+
+    def _build_widgets(self) -> None:
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(self.root, padding=(12, 10))
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(1, weight=1)
+        ttk.Label(header, text="WHIS", font=("Segoe UI", 18, "bold")).grid(
+            row=0, column=0, sticky="w", padx=(0, 16)
+        )
+        self.status_var = tk.StringVar()
+        ttk.Label(
+            header,
+            textvariable=self.status_var,
+            justify="left",
+            wraplength=700,
+        ).grid(row=0, column=1, sticky="w")
+        ttk.Button(header, text="Memory", command=self.open_memory).grid(
+            row=0, column=2, padx=(6, 0)
+        )
+        ttk.Button(header, text="Settings", command=self.open_settings).grid(
+            row=0, column=3, padx=(6, 0)
+        )
+
+        conversation_frame = ttk.Frame(self.root, padding=(12, 0, 12, 8))
+        conversation_frame.grid(row=1, column=0, sticky="nsew")
+        conversation_frame.columnconfigure(0, weight=1)
+        conversation_frame.rowconfigure(0, weight=1)
+        self.conversation = tk.Text(
+            conversation_frame,
+            wrap="word",
+            state="disabled",
+            font=("Segoe UI", 11),
+            padx=10,
+            pady=8,
+        )
+        scrollbar = ttk.Scrollbar(
+            conversation_frame,
+            orient="vertical",
+            command=self.conversation.yview,
+        )
+        self.conversation.configure(yscrollcommand=scrollbar.set)
+        self.conversation.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        self.activity_var = tk.StringVar(value="Ready")
+        ttk.Label(
+            self.root,
+            textvariable=self.activity_var,
+            padding=(12, 2),
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew")
+
+        controls = ttk.Frame(self.root, padding=(12, 8, 12, 12))
+        controls.grid(row=3, column=0, sticky="ew")
+        controls.columnconfigure(0, weight=1)
+        self.input_var = tk.StringVar()
+        self.input = ttk.Entry(controls, textvariable=self.input_var)
+        self.input.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.input.bind("<Return>", self._on_return)
+        self.agent_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(controls, text="Agent", variable=self.agent_var).grid(
+            row=0, column=1, padx=4
+        )
+        self.voice_button = ttk.Button(
+            controls, text="🎤 Voice", command=self.start_voice_input
+        )
+        self.voice_button.grid(row=0, column=2, padx=4)
+        self.stop_button = ttk.Button(
+            controls, text="Stop", command=self.cancel_request, state="disabled"
+        )
+        self.stop_button.grid(row=0, column=3, padx=4)
+        self.send_button = ttk.Button(controls, text="Send", command=self.send)
+        self.send_button.grid(row=0, column=4, padx=(4, 0))
+
+    def _on_return(self, _event: tk.Event) -> str:
+        self.send()
+        return "break"
+
+    def _append_conversation(self, text: str) -> None:
+        self.conversation.configure(state="normal")
+        if self.conversation.get("1.0", "end-1c"):
+            self.conversation.insert("end", "\n\n")
+        self.conversation.insert("end", text)
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+
+    def send(self) -> None:
+        prompt = self.input_var.get().strip()
+        if not prompt or self._busy or self._closing:
+            return
+        self.input_var.set("")
+        self._append_conversation(f"You:\n{prompt}")
+        self._start_request(prompt, use_agent=self.agent_var.get(), confirmed=False)
+
+    def _start_request(self, prompt: str, use_agent: bool, confirmed: bool) -> None:
+        self._busy = True
+        cancel_event = threading.Event()
+        self._cancel_event = cancel_event
+        self.send_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.activity_var.set("Planning..." if use_agent else "Working...")
+
+        def worker() -> None:
+            try:
+                if use_agent:
+                    reply = self.application.run_agent(
+                        prompt,
+                        confirmed=confirmed,
+                        cancel_event=cancel_event,
+                        activity_callback=lambda activity: self._events.put(
+                            ("activity", activity)
+                        ),
+                    )
+                else:
+                    reply = self.application.chat(prompt)
+                self._events.put(("reply", (prompt, use_agent, reply, cancel_event)))
+                if (
+                    reply.success
+                    and self.application.settings.tts_enabled
+                    and not cancel_event.is_set()
+                ):
+                    self._speak_in_background(reply.text)
+            except Exception:
+                logger.exception("WHIS request failed.")
+                self._events.put(("error", "Request failed. Check the WHIS log for details."))
+
+        self._start_worker(worker)
+
+    def _speak_in_background(self, text: str) -> None:
+        def worker() -> None:
+            try:
+                result = self.application.speak(text)
+                self._events.put(("speech", result.success))
+            except Exception:
+                logger.exception("WHIS voice output failed.")
+                self._events.put(("speech", False))
+
+        self._start_worker(worker)
+
+    def start_voice_input(self) -> None:
+        if self._busy or self._closing:
+            return
+        if not self.application.settings.voice_enabled:
+            messagebox.showinfo("Voice input", "Voice input is disabled in Settings.", parent=self.root)
+            return
+        audio_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Choose an audio recording to transcribe",
+            filetypes=_AUDIO_FILE_TYPES,
+        )
+        if not audio_path:
+            return
+        self.activity_var.set("Transcribing selected recording...")
+
+        def worker() -> None:
+            try:
+                result = self.application.transcribe(audio_path)
+                self._events.put(("transcription", result))
+            except Exception:
+                logger.exception("WHIS speech transcription failed.")
+                self._events.put(("error", "Transcription failed. Check the WHIS log for details."))
+
+        self._start_worker(worker)
+
+    def cancel_request(self) -> None:
+        if self._cancel_event is None or not self._busy:
+            return
+        self._cancel_event.set()
+        self.activity_var.set("Cancel requested; waiting for the current backend call to finish...")
+        self.stop_button.configure(state="disabled")
+
+    def _start_worker(self, target: Callable[[], None]) -> None:
+        def run() -> None:
+            try:
+                target()
+            finally:
+                current = threading.current_thread()
+                with self._workers_lock:
+                    self._workers.discard(current)
+
+        thread = threading.Thread(target=run, name="whis-ui-worker", daemon=False)
+        with self._workers_lock:
+            self._workers.add(thread)
+        thread.start()
+
+    def _poll_events(self) -> None:
+        if self._closing:
+            return
+        try:
+            while True:
+                kind, payload = self._events.get_nowait()
+                if kind == "reply":
+                    prompt, use_agent, reply, cancel_event = payload
+                    self._handle_reply(prompt, use_agent, reply, cancel_event)
+                elif kind == "error":
+                    self._finish_request()
+                    self._append_conversation(f"WHIS:\n{payload}")
+                    self.activity_var.set("Request failed")
+                elif kind == "transcription":
+                    result = payload
+                    if result.success and result.text:
+                        self.input_var.set(result.text)
+                        self.input.focus_set()
+                        self.activity_var.set(f"Transcribed with {result.backend}")
+                    else:
+                        self.activity_var.set("Transcription unavailable")
+                        detail = result.limitation or result.error or "No speech was recognized."
+                        messagebox.showinfo("Voice input unavailable", detail, parent=self.root)
+                elif kind == "speech":
+                    self.activity_var.set("Voice response played" if payload else "Voice response failed")
+                elif kind == "activity":
+                    self.activity_var.set(str(payload))
+                    self._refresh_status()
+                if kind in {"reply", "error", "transcription"}:
+                    self._refresh_status()
+        except Empty:
+            pass
+        self.root.after(100, self._poll_events)
+
+    def _handle_reply(
+        self,
+        prompt: str,
+        use_agent: bool,
+        reply: ChatReply,
+        cancel_event: threading.Event,
+    ) -> None:
+        cancellation_requested = cancel_event.is_set()
+        if cancellation_requested and not use_agent:
+            self._append_conversation("WHIS:\nRequest canceled; the backend call completed in the background.")
+            self.activity_var.set("Canceled")
+            self._finish_request(cancel_event)
+            return
+        if reply.requires_confirmation and self.application.settings.confirm_agent_actions:
+            accepted = messagebox.askyesno(
+                "Confirmation required",
+                "WHIS needs your confirmation before executing this action. Continue?",
+                parent=self.root,
+            )
+            if accepted:
+                self._start_request(prompt, use_agent=True, confirmed=True)
+                return
+        self._append_conversation(format_reply(reply))
+        if reply.activities:
+            self.activity_var.set(" → ".join(reply.activities))
+        elif reply.success:
+            self.activity_var.set(f"Completed via {reply.backend}")
+        else:
+            self.activity_var.set("Agent action blocked or failed")
+        if cancellation_requested:
+            self.activity_var.set(
+                f"Cancellation requested; in-progress action may have finished. {self.activity_var.get()}"
+            )
+        self._finish_request(cancel_event)
+
+    def _finish_request(self, cancel_event: Optional[threading.Event] = None) -> None:
+        if cancel_event is not None and cancel_event is not self._cancel_event:
+            return
+        self._busy = False
+        self._cancel_event = None
+        self.send_button.configure(state="normal")
+        self.stop_button.configure(state="disabled")
+
+    def _refresh_status(self) -> None:
+        try:
+            status = self.application.status()
+            self.status_var.set(
+                f"Model: {status['model']}  ·  Route: {status['routing']}  ·  "
+                f"Cloud: {status['cloud']}  ·  Memory: {status['memory']}  ·  "
+                f"Agent: {status['agent']}  ·  Audio: {status['audio']}"
+            )
+        except Exception:
+            logger.exception("Could not refresh WHIS status.")
+            self.status_var.set("Status unavailable; check the WHIS log.")
+
+    def open_memory(self) -> None:
+        try:
+            summary = self.application.memory_summary()
+        except Exception:
+            logger.exception("Could not list WHIS memories.")
+            messagebox.showerror("Memory", "Could not load memories. Check the WHIS log.", parent=self.root)
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"WHIS Memory ({summary.total})")
+        dialog.geometry("520x360")
+        dialog.columnconfigure(0, weight=1)
+        dialog.rowconfigure(0, weight=1)
+        listing = tk.Listbox(dialog, exportselection=False)
+        listing.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+        self._memory_records = list(summary.records)
+        for record in self._memory_records:
+            listing.insert("end", f"[{record.category.value}] {record.content[:120]}")
+        count_var = tk.StringVar(value=f"{summary.total} memories stored")
+
+        def delete_selected() -> None:
+            selection = listing.curselection()
+            if not selection:
+                return
+            record = self._memory_records[selection[0]]
+            try:
+                if self.application.delete_memory(record.id):
+                    self.open_memory_refresh(dialog, listing, count_var)
+                else:
+                    messagebox.showinfo("Memory", "That memory was already removed.", parent=dialog)
+            except Exception:
+                logger.exception("Could not delete WHIS memory.")
+                messagebox.showerror("Memory", "Could not delete memory. Check the WHIS log.", parent=dialog)
+
+        ttk.Button(dialog, text="Delete selected", command=delete_selected).grid(
+            row=1, column=0, sticky="e", padx=10, pady=(0, 10)
+        )
+        ttk.Label(dialog, textvariable=count_var).grid(
+            row=2, column=0, sticky="w", padx=10, pady=(0, 10)
+        )
+
+    def open_memory_refresh(
+        self,
+        dialog: tk.Toplevel,
+        listing: tk.Listbox,
+        count_var: tk.StringVar,
+    ) -> None:
+        summary = self.application.memory_summary()
+        self._memory_records = list(summary.records)
+        listing.delete(0, "end")
+        for record in self._memory_records:
+            listing.insert("end", f"[{record.category.value}] {record.content[:120]}")
+        dialog.title(f"WHIS Memory ({summary.total})")
+        count_var.set(f"{summary.total} memories stored")
+        self._refresh_status()
+
+    def open_settings(self) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("WHIS Settings")
+        dialog.resizable(False, False)
+        current = self.application.settings
+        routing_var = tk.StringVar(value=current.routing_mode)
+        voice_var = tk.BooleanVar(value=current.voice_enabled)
+        tts_var = tk.BooleanVar(value=current.tts_enabled)
+        confirm_var = tk.BooleanVar(value=current.confirm_agent_actions)
+        cloud_var = tk.BooleanVar(value=current.cloud_enabled)
+
+        ttk.Label(dialog, text="Routing mode").grid(row=0, column=0, sticky="w", padx=12, pady=8)
+        routing = ttk.Combobox(
+            dialog,
+            textvariable=routing_var,
+            values=tuple(policy.value for policy in RoutingPolicy),
+            state="readonly",
+        )
+        routing.grid(row=0, column=1, sticky="ew", padx=12, pady=8)
+        ttk.Checkbutton(dialog, text="Voice input enabled", variable=voice_var).grid(
+            row=1, column=0, columnspan=2, sticky="w", padx=12, pady=4
+        )
+        ttk.Checkbutton(dialog, text="Speak responses (TTS)", variable=tts_var).grid(
+            row=2, column=0, columnspan=2, sticky="w", padx=12, pady=4
+        )
+        ttk.Checkbutton(dialog, text="Ask before confirmed agent actions", variable=confirm_var).grid(
+            row=3, column=0, columnspan=2, sticky="w", padx=12, pady=4
+        )
+        ttk.Checkbutton(dialog, text="Cloud routing enabled", variable=cloud_var).grid(
+            row=4, column=0, columnspan=2, sticky="w", padx=12, pady=4
+        )
+        ttk.Label(
+            dialog,
+            text="Tool permissions remain enforced by WHIS; required confirmations cannot be bypassed.",
+            wraplength=390,
+        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=12, pady=8)
+
+        def save_settings() -> None:
+            try:
+                self.application.update_settings(
+                    UISettings(
+                        routing_mode=routing_var.get(),
+                        voice_enabled=voice_var.get(),
+                        tts_enabled=tts_var.get(),
+                        confirm_agent_actions=confirm_var.get(),
+                        cloud_enabled=cloud_var.get(),
+                    )
+                )
+            except Exception:
+                logger.exception("Could not save WHIS settings.")
+                messagebox.showerror("Settings", "Could not save settings. Check the WHIS log.", parent=dialog)
+                return
+            self._refresh_status()
+            dialog.destroy()
+
+        ttk.Button(dialog, text="Save", command=save_settings).grid(
+            row=6, column=1, sticky="e", padx=12, pady=12
+        )
+
+    def _close_application(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.application.close()
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        self.activity_var.set("Closing after the current backend operation finishes...")
+        self._finish_close_when_idle()
+
+    def _finish_close_when_idle(self) -> None:
+        with self._workers_lock:
+            has_workers = bool(self._workers)
+        if has_workers:
+            self.root.after(100, self._finish_close_when_idle)
+            return
+        self._close_application()
+        self.root.destroy()
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    MainWindow().run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,1 +1,347 @@
-"""UI package tests."""
+"""Focused tests for the WHIS desktop interface and application facade."""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from app.ai.cloud import NullCloudAdapter
+from app.ai.router import RouteDecision, RouterResponse, RoutingPolicy
+from app.audio.speech_to_text import SpeechResult
+from app.agents.planner import ActionType, Plan, PlanStep
+from app.agents.assistant import AssistantAgent
+from app.memory.embeddings import MockEmbeddingProvider
+from app.memory.manager import MemoryManager
+from app.memory.storage import MemoryStorage
+from app.ui.facade import ChatReply, WHISApplication, sanitize_assistant_text
+from app.ui.settings import UISettings, UISettingsStore
+from app.ui.window import MainWindow, format_reply
+
+
+class _Variable:
+    def __init__(self, value="") -> None:
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class TestDesktopUI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = MagicMock()
+        self.application = MagicMock()
+        self.application.settings = UISettings()
+        self.application.status.return_value = {
+            "model": "not loaded",
+            "routing": "AUTO",
+            "cloud": "not configured",
+            "memory": "0",
+            "agent": "idle",
+            "audio": "voice recording selection enabled; TTS off",
+        }
+        self._patchers = []
+        self._patch("app.ui.window.tk.StringVar", side_effect=lambda value="": _Variable(value))
+        self._patch("app.ui.window.tk.BooleanVar", side_effect=lambda value=False: _Variable(value))
+        for name in ("Text",):
+            self._patch(f"app.ui.window.tk.{name}", side_effect=lambda *args, **kwargs: MagicMock())
+        for name in ("Frame", "Label", "Button", "Scrollbar", "Entry", "Checkbutton"):
+            self._patch(f"app.ui.window.ttk.{name}", side_effect=lambda *args, **kwargs: MagicMock())
+
+    def tearDown(self) -> None:
+        for patcher in reversed(self._patchers):
+            patcher.stop()
+
+    def _patch(self, target, **kwargs):
+        patcher = patch(target, **kwargs)
+        patcher.start()
+        self._patchers.append(patcher)
+        return patcher
+
+    def _window(self) -> MainWindow:
+        return MainWindow(root=self.root, application=self.application)
+
+    @staticmethod
+    def _wait_for_workers(window: MainWindow) -> None:
+        with window._workers_lock:
+            workers = list(window._workers)
+        for worker in workers:
+            worker.join(timeout=5)
+
+    def test_window_initializes_and_registers_clean_close(self) -> None:
+        self._window()
+
+        self.root.title.assert_called_once_with("WHIS")
+        self.root.protocol.assert_called_once_with("WM_DELETE_WINDOW", unittest.mock.ANY)
+        self.root.minsize.assert_called_once_with(640, 480)
+        self.root.after.assert_called_once()
+
+    def test_chat_request_is_rendered_with_backend_and_model(self) -> None:
+        self.application.chat.return_value = ChatReply(
+            text="A sorted array is searched by halving the range.",
+            backend="local",
+            model_id="qwen3.5-4b",
+            elapsed_seconds=0.4,
+        )
+        window = self._window()
+        window.input_var.set("Explain binary search.")
+
+        window.send()
+        self._wait_for_workers(window)
+        window._poll_events()
+
+        self.application.chat.assert_called_once_with("Explain binary search.")
+        window.conversation.insert.assert_any_call(
+            "end",
+            "WHIS (local · qwen3.5-4b):\nA sorted array is searched by halving the range.",
+        )
+
+    def test_chat_passes_selected_routing_mode_through_facade(self) -> None:
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.route.return_value = RouterResponse(
+            text="Private reply",
+            success=True,
+            decision=RouteDecision("local", RoutingPolicy.PRIVATE, "private"),
+            elapsed_seconds=0.1,
+        )
+        manager = MagicMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=manager,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(routing_mode="private"))
+            reply = app.chat("hello")
+
+        self.assertEqual(reply.backend, "local")
+        router.route.assert_called_once_with(
+            "hello",
+            system_prompt=(
+                "You are WHIS, a concise and helpful assistant. "
+                "Give the user the answer directly without exposing internal reasoning."
+            ),
+            capability="chat",
+            policy=RoutingPolicy.PRIVATE,
+        )
+
+    def test_error_is_rendered_without_exception_details(self) -> None:
+        self.application.chat.side_effect = RuntimeError("private backend detail")
+        window = self._window()
+        window.input_var.set("hello")
+
+        window.send()
+        self._wait_for_workers(window)
+        window._poll_events()
+
+        rendered = window.conversation.insert.call_args_list[-1].args[-1]
+        self.assertIn("Check the WHIS log", rendered)
+        self.assertNotIn("private backend detail", rendered)
+
+    def test_settings_are_persisted_and_loaded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UISettingsStore(Path(temp_dir) / "config" / "ui.yaml")
+            settings = UISettings(
+                routing_mode="private",
+                voice_enabled=False,
+                tts_enabled=True,
+                confirm_agent_actions=False,
+                cloud_enabled=False,
+            )
+
+            store.save(settings)
+
+            self.assertEqual(store.load(), settings)
+            self.assertNotIn("api_key", store.path.read_text(encoding="utf-8").lower())
+
+    def test_disabling_cloud_replaces_adapter_with_null_adapter(self) -> None:
+        router = MagicMock()
+        cloud_adapter = MagicMock()
+        router.cloud = cloud_adapter
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=MagicMock(),
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+                cloud_adapter=cloud_adapter,
+            )
+            app.update_settings(UISettings(cloud_enabled=False))
+
+        self.assertIsInstance(router.cloud, NullCloudAdapter)
+        self.assertEqual(app.status()["cloud"], "disabled")
+
+    def test_memory_summary_shows_recent_records_and_total(self) -> None:
+        storage = MemoryStorage(db_path=":memory:")
+        memory = MemoryManager(
+            storage=storage,
+            embedding_provider=MockEmbeddingProvider(dimension=32),
+        )
+        memory.remember("Earlier", category="WORKING")
+        memory.remember("Later", category="PERSONAL")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=memory,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+
+            summary = app.memory_summary(limit=1)
+
+        self.assertEqual(summary.total, 2)
+        self.assertEqual(len(summary.records), 1)
+        self.assertEqual(summary.records[0].content, "Later")
+        storage.close()
+
+    def test_memory_delete_uses_memory_manager(self) -> None:
+        memory = MagicMock()
+        memory.delete.return_value = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=memory,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            self.assertTrue(app.delete_memory("memory-id"))
+        memory.delete.assert_called_once_with("memory-id")
+
+    def test_voice_button_selects_recording_and_fills_chat_input(self) -> None:
+        self.application.transcribe.return_value = SpeechResult(
+            success=True,
+            text="Tell me a joke",
+            backend="vosk",
+        )
+        window = self._window()
+        with patch("app.ui.window.filedialog.askopenfilename", return_value="speech.wav"):
+            window.start_voice_input()
+            self._wait_for_workers(window)
+            window._poll_events()
+
+        self.application.transcribe.assert_called_once_with("speech.wav")
+        self.assertEqual(window.input_var.get(), "Tell me a joke")
+
+    def test_voice_transcription_delegates_to_audio_manager(self) -> None:
+        audio = MagicMock()
+        audio.transcribe.return_value = SpeechResult(success=True, text="captured")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            result = app.transcribe("chosen.wav")
+
+        self.assertEqual(result.text, "captured")
+        audio.transcribe.assert_called_once_with("chosen.wav")
+
+    def test_voice_disabled_setting_blocks_transcription(self) -> None:
+        audio = MagicMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(voice_enabled=False))
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                app.transcribe("chosen.wav")
+        audio.transcribe.assert_not_called()
+
+    def test_speech_output_uses_audio_manager_when_enabled(self) -> None:
+        audio = MagicMock()
+        audio.speak.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            result = app.speak("Hello")
+
+        self.assertTrue(result.success)
+        audio.speak.assert_called_once_with("Hello")
+
+    def test_agent_reply_exposes_only_compact_activity(self) -> None:
+        agent = MagicMock()
+        step = PlanStep(
+            id="step_1",
+            description="write file",
+            action_type=ActionType.TOOL,
+            tool_name="write_file",
+            status="COMPLETED",
+        )
+        agent.run.return_value.final_response = "Done"
+        agent.run.return_value.plan = Plan(task="create file", steps=[step])
+        agent.run.return_value.elapsed_seconds = 0.2
+        agent.run.return_value.success = True
+        agent.run.return_value.requires_confirmation = False
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.engine.active_model_id = "qwen3.5-4b"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                agent=agent,
+                memory_manager=MagicMock(),
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            reply = app.run_agent("create file")
+
+        self.assertEqual(reply.activities, ("Planning...", "write_file", "Verifying...", "completed"))
+        self.assertEqual(reply.model_id, "qwen3.5-4b")
+
+    def test_agent_cancellation_prevents_unstarted_tool_execution(self) -> None:
+        registry = MagicMock()
+        registry.execute.return_value.success = True
+        registry.execute.return_value.requires_confirmation = False
+        registry.execute.return_value.output = "done"
+        agent = AssistantAgent(tool_registry=registry)
+        cancel_event = threading.Event()
+        cancel_event.set()
+
+        result = agent.run(
+            "Create a text file containing 'No execution'",
+            cancel_event=cancel_event,
+        )
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.steps_executed[0].status, "CANCELLED")
+        registry.execute.assert_not_called()
+
+    def test_shutdown_closes_owned_memory_once(self) -> None:
+        memory = MagicMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UISettingsStore(Path(temp_dir) / "ui.yaml")
+            with patch("app.ui.facade.MemoryManager", return_value=memory), patch(
+                "app.ui.facade.AudioManager"
+            ), patch("app.ui.facade.AssistantAgent"):
+                app = WHISApplication(settings_store=store)
+                app.close()
+                app.close()
+
+        memory.storage.close.assert_called_once()
+
+    def test_reply_rendering_includes_provenance(self) -> None:
+        rendered = format_reply(
+            ChatReply("Answer", "cloud", "remote-model", 1.2)
+        )
+
+        self.assertEqual(rendered, "WHIS (cloud · remote-model):\nAnswer")
+
+    def test_private_reasoning_is_not_shown_in_chat_or_voice_reply(self) -> None:
+        thought = "[Start thinking]\nsecret reasoning\nFinal Answer: 4"
+        self.assertEqual(sanitize_assistant_text(thought), "4")
+        self.assertNotIn("secret reasoning", sanitize_assistant_text(thought))
+
+    def test_reasoning_without_final_answer_is_withheld(self) -> None:
+        result = sanitize_assistant_text("[Start thinking]\nsecret reasoning")
+        self.assertNotIn("secret reasoning", result)
+        self.assertIn("without a separate final answer", result)
+
+
+if __name__ == "__main__":
+    unittest.main()

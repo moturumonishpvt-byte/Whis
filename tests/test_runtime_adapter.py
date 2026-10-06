@@ -315,6 +315,19 @@ class TestRuntimeAdapter(unittest.TestCase):
         r_idx = cmd.index("-r")
         self.assertEqual(cmd[r_idx + 1], "User:")
 
+    def test_generate_command_disables_template_reasoning_when_requested(self) -> None:
+        config = GenerationConfig(
+            reasoning=False,
+            reasoning_budget=0,
+        )
+
+        command = self.runtime._build_generate_command(self.text_model, "Answer.", config)
+
+        reasoning_idx = command.index("--reasoning")
+        budget_idx = command.index("--reasoning-budget")
+        self.assertEqual(command[reasoning_idx + 1], "off")
+        self.assertEqual(command[budget_idx + 1], "0")
+
     def test_clean_output(self) -> None:
         """_clean_output strips ASCII banner, prompt echo, and timing stats."""
         raw = (
@@ -355,4 +368,3 @@ class TestRuntimeAdapter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

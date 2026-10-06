@@ -371,6 +371,44 @@ class TestRouterCloudAvailability(unittest.TestCase):
 
 
 class TestRoutingModesAndCapabilities(unittest.TestCase):
+    def test_auto_routes_simple_questions_to_lfm_without_changing_capability_map(self) -> None:
+        for prompt in (
+            "What is 2+2? Answer with only the final answer.",
+            "Hello!",
+            "What is the capital of France?",
+            "Say hello",
+        ):
+            with self.subTest(prompt=prompt):
+                engine = _mock_engine()
+                router = ModelRouter(inference_engine=engine, policy=RoutingPolicy.AUTO)
+
+                router.route(prompt, capability="chat")
+
+                self.assertEqual(
+                    engine.generate.call_args.kwargs["model_id"],
+                    "lfm2.5-thinking-1.2b",
+                )
+                config = engine.generate.call_args.kwargs["config"]
+                self.assertEqual(config.max_new_tokens, 256)
+                self.assertFalse(config.reasoning)
+                self.assertEqual(config.reasoning_budget, 0)
+
+        self.assertEqual(resolve_capability("chat")[0], "qwen3.5-4b")
+
+    def test_auto_keeps_complex_requests_on_qwen(self) -> None:
+        engine = _mock_engine()
+        router = ModelRouter(inference_engine=engine, policy=RoutingPolicy.AUTO)
+
+        router.route(
+            "Explain how a distributed database handles partitions and recovery.",
+            capability="chat",
+        )
+
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "qwen3.5-4b")
+        config = engine.generate.call_args.kwargs["config"]
+        self.assertEqual(config.max_new_tokens, 384)
+        self.assertFalse(config.reasoning)
+        self.assertEqual(config.reasoning_budget, 0)
 
     def test_capability_mapping_selects_expected_local_models(self) -> None:
         expected = {

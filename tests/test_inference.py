@@ -9,6 +9,7 @@ from app.ai.inference import (
     InferenceEngine,
     InferenceError,
     InferenceResponse,
+    IncompleteResponseError,
 )
 from app.ai.lifecycle import ModelLifecycle, ModelLifecycleState
 from app.ai.loader import ModelLoader
@@ -196,6 +197,80 @@ class TestInferenceEngine(unittest.TestCase):
         with self.assertRaises(InferenceError) as ctx:
             self.engine.ask("Will this fail?")
         self.assertIn("llama-cli crashed", str(ctx.exception))
+
+    def test_thinking_only_response_gets_one_bounded_recovery(self) -> None:
+        self.runtime.generate = MagicMock(
+            side_effect=[
+                InferenceResult(
+                    text="[Start thinking]\nprivate reasoning",
+                    model_id="qwen3.5-4b",
+                    success=True,
+                    elapsed_seconds=0.1,
+                ),
+                InferenceResult(
+                    text="Final Answer: 4",
+                    model_id="qwen3.5-4b",
+                    success=True,
+                    elapsed_seconds=0.1,
+                ),
+            ]
+        )
+
+        response = self.engine.ask("What is 2+2?")
+
+        self.assertEqual(response.text, "4")
+        self.assertEqual(self.runtime.generate.call_count, 2)
+        recovery_config = self.runtime.generate.call_args.kwargs["config"]
+        self.assertGreaterEqual(recovery_config.max_new_tokens, 256)
+        self.assertFalse(recovery_config.reasoning)
+        self.assertEqual(recovery_config.reasoning_budget, 0)
+        self.assertNotIn("private reasoning", response.text)
+
+    def test_unmarked_reasoning_prose_gets_one_bounded_recovery(self) -> None:
+        self.runtime.generate = MagicMock(
+            side_effect=[
+                InferenceResult(
+                    text="Okay, let me process this user query carefully. The user asks 2+2.",
+                    model_id="qwen3.5-4b",
+                    success=True,
+                    elapsed_seconds=0.1,
+                ),
+                InferenceResult(
+                    text="4",
+                    model_id="qwen3.5-4b",
+                    success=True,
+                    elapsed_seconds=0.1,
+                ),
+            ]
+        )
+
+        response = self.engine.ask("What is 2+2?")
+
+        self.assertEqual(response.text, "4")
+        self.assertEqual(self.runtime.generate.call_count, 2)
+
+    def test_thinking_end_marker_extracts_final_answer(self) -> None:
+        self.runtime.mock_output = "First thought. </think> More thought. </think>\n4"
+
+        response = self.engine.ask("What is 2+2?")
+
+        self.assertEqual(response.text, "4")
+        self.assertEqual(len(self.runtime.generate_calls), 1)
+
+    def test_thinking_only_recovery_fails_clearly_after_one_attempt(self) -> None:
+        reasoning_only = InferenceResult(
+            text="[Start thinking]\nprivate reasoning",
+            model_id="qwen3.5-4b",
+            success=True,
+            elapsed_seconds=0.1,
+        )
+        self.runtime.generate = MagicMock(return_value=reasoning_only)
+
+        with self.assertRaises(IncompleteResponseError) as context:
+            self.engine.ask("What is 2+2?")
+
+        self.assertIn("one bounded recovery attempt", str(context.exception))
+        self.assertEqual(self.runtime.generate.call_count, 2)
 
     def test_explicit_unload(self) -> None:
         """Calling unload() stops the active model."""

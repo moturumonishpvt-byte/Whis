@@ -16,9 +16,10 @@ Architecture:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import logging
+import re
 import time
 from typing import Dict, List, Optional
 
@@ -44,6 +45,16 @@ from app.ai.unload import UnloadManager
 from app.core.exceptions import WHISError
 
 logger = logging.getLogger(__name__)
+_THINKING_PREFIX = re.compile(
+    r"^\s*(?:\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
+    r"okay, let me (?:think|process)|let me (?:think|process|reason)|"
+    r"the user asks\b|first,? considering\b|we need to (?:answer|respond)\b)",
+    re.IGNORECASE,
+)
+_FINAL_ANSWER_HEADER = re.compile(
+    r"(?im)^\s*(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
+)
+_THINKING_END = re.compile(r"</think>|</analysis>|\[/think\]|\[/analysis\]", re.IGNORECASE)
 
 
 # ------------------------------------------------------------------
@@ -74,6 +85,25 @@ class InferenceError(WHISError):
 
 class ModelSelectionError(InferenceError):
     """Raised when no suitable model can be selected."""
+
+
+class IncompleteResponseError(InferenceError):
+    """Raised when bounded recovery still produces no user-facing answer."""
+
+
+def _final_answer_or_none(text: str) -> Optional[str]:
+    """Extract a separated answer or reject a response containing only reasoning."""
+    if not text.strip():
+        return None
+    thinking_ends = list(_THINKING_END.finditer(text))
+    if thinking_ends:
+        return text[thinking_ends[-1].end():].strip() or None
+    answer_header = _FINAL_ANSWER_HEADER.search(text)
+    if answer_header is not None:
+        return text[answer_header.end():].strip() or None
+    if _THINKING_PREFIX.match(text):
+        return None
+    return text.strip()
 
 
 @dataclass(frozen=True)
@@ -270,6 +300,51 @@ class InferenceEngine:
                 model_id=target_id,
             ) from exc
 
+        response_text = _final_answer_or_none(inference_result.text)
+        if response_text is None:
+            recovery_config = replace(
+                config or GenerationConfig(),
+                max_new_tokens=max(256, config.max_new_tokens if config else 0),
+                reasoning=False,
+                reasoning_budget=0,
+            )
+            recovery_context = self.context_manager.build(
+                user_prompt=(
+                    f"{prompt.strip()}\n\n"
+                    "Answer with only the final answer. Do not include reasoning."
+                ),
+                model_id=target_id,
+                model_context_tokens=model_def.default_context,
+                system_prompt=(
+                    f"{system_prompt.strip()} "
+                    if system_prompt and system_prompt.strip()
+                    else ""
+                )
+                + "Provide only the final answer. Do not include internal reasoning.",
+            )
+            try:
+                inference_result = self.runtime.generate(
+                    model=model_def,
+                    prompt=recovery_context.prompt,
+                    config=recovery_config,
+                )
+            except RuntimeInferenceError as exc:
+                raise InferenceError(
+                    f"Recovery inference failed for model '{target_id}': {exc}",
+                    model_id=target_id,
+                ) from exc
+            except RuntimeAdapterError as exc:
+                raise InferenceError(
+                    f"Runtime error during recovery for '{target_id}': {exc}",
+                    model_id=target_id,
+                ) from exc
+            response_text = _final_answer_or_none(inference_result.text)
+            if response_text is None:
+                raise IncompleteResponseError(
+                    "Model did not produce a final answer after one bounded recovery attempt.",
+                    model_id=target_id,
+                )
+
         inference_seconds = time.monotonic() - t_inf_start
         total_seconds = time.monotonic() - t_total_start
 
@@ -283,7 +358,7 @@ class InferenceEngine:
         )
 
         return InferenceResponse(
-            text=inference_result.text,
+            text=response_text,
             model_id=target_id,
             success=True,
             elapsed_seconds=total_seconds,

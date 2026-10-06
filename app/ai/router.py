@@ -28,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import logging
+import re
 import time
 from typing import Any, List, Optional
 
@@ -40,9 +41,44 @@ from app.ai.cloud import (
     NullCloudAdapter,
 )
 from app.ai.inference import InferenceEngine, InferenceError, InferenceResponse
+from app.ai.runtime import GenerationConfig
 from app.core.exceptions import WHISError
 
 logger = logging.getLogger(__name__)
+_SIMPLE_ARITHMETIC = re.compile(
+    r"(?<![\w.])-?\d+(?:\s*[+\-*/x×÷]\s*-?\d+)+(?![\w.])",
+    re.IGNORECASE,
+)
+_SIMPLE_FACT_START = re.compile(
+    r"^(?:what is|who is|where is|when was|how many|how much|"
+    r"what are|define|meaning of|capital of)\b",
+    re.IGNORECASE,
+)
+_SIMPLE_COMMAND_START = re.compile(
+    r"^(?:say|tell me|repeat|list|show|convert)\b",
+    re.IGNORECASE,
+)
+
+
+def is_simple_fast_request(prompt: str) -> bool:
+    """Recognize short, low-complexity requests suitable for the local fast model."""
+    cleaned = re.sub(r"(?im)^\s*/no_think\s*$", "", prompt).strip().strip("?.! ")
+    if not cleaned:
+        return False
+    if _SIMPLE_ARITHMETIC.search(cleaned):
+        return True
+    normalized = re.sub(r"\s+", " ", cleaned).lower()
+    words = normalized.split()
+    if len(words) > 12 or len(normalized) > 100:
+        return False
+    if normalized in {
+        "hi", "hello", "hey", "good morning", "good afternoon",
+        "good evening", "thanks", "thank you", "goodbye", "bye",
+    }:
+        return True
+    if _SIMPLE_FACT_START.match(normalized):
+        return True
+    return _SIMPLE_COMMAND_START.match(normalized) is not None and len(words) <= 7
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -202,6 +238,14 @@ class ModelRouter:
 
         active_policy = policy if policy is not None else self.policy
         t_start = time.monotonic()
+        simple_fast = (
+            active_policy == RoutingPolicy.AUTO
+            and model_id is None
+            and capability in (None, "chat", "conversation")
+            and is_simple_fast_request(prompt)
+        )
+        if simple_fast:
+            model_id = "lfm2.5-thinking-1.2b"
         capability_policy = RoutingPolicy.LOCAL
         if capability:
             check_capability_cloud = (
@@ -216,6 +260,19 @@ class ModelRouter:
             )
             if model_id is None:
                 model_id = capability_model
+        if "config" not in kwargs or kwargs["config"] is None:
+            if model_id == "lfm2.5-thinking-1.2b":
+                kwargs["config"] = GenerationConfig(
+                    max_new_tokens=256,
+                    reasoning=False,
+                    reasoning_budget=0,
+                )
+            elif model_id == "qwen3.5-4b":
+                kwargs["config"] = GenerationConfig(
+                    max_new_tokens=384,
+                    reasoning=False,
+                    reasoning_budget=0,
+                )
 
         # PRIVATE: hard guard — cloud must never be called.
         if active_policy == RoutingPolicy.PRIVATE:

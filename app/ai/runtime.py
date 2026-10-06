@@ -102,6 +102,8 @@ class GenerationConfig:
     timeout: float = 120.0  # seconds before generation is killed
     stop_sequences: Optional[List[str]] = None
     image_path: Optional[str] = None
+    reasoning: Optional[bool] = None
+    reasoning_budget: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.max_new_tokens < 1:
@@ -110,6 +112,8 @@ class GenerationConfig:
             raise ValueError("temperature must be between 0.0 and 2.0")
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
+        if self.reasoning_budget is not None and self.reasoning_budget < 0:
+            raise ValueError("reasoning_budget must be non-negative when specified")
 
 
 @dataclass(frozen=True)
@@ -564,6 +568,11 @@ class LlamaCppRuntime(RuntimeAdapter):
 
         if self.config.threads is not None and self.config.threads > 0:
             cmd.extend(["-t", str(self.config.threads)])
+
+        if config.reasoning is not None:
+            cmd.extend(["--reasoning", "on" if config.reasoning else "off"])
+        if config.reasoning_budget is not None:
+            cmd.extend(["--reasoning-budget", str(config.reasoning_budget)])
 
         if config.stop_sequences:
             for seq in config.stop_sequences:
