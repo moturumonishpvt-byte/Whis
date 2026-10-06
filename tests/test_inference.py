@@ -270,6 +270,40 @@ class TestInferenceEngine(unittest.TestCase):
 
         self.assertEqual(response.text, "4")
 
+    def test_model_instruction_note_is_removed_from_simple_answer(self) -> None:
+        self.runtime.mock_output = (
+            "**  \nHello! How can I assist you today?  \n\n"
+            "(Note: Direct, straightforward response adhering to the user's "
+            "instruction to avoid internal reasoning.)"
+        )
+
+        response = self.engine.generate(
+            "Hi",
+            model_id="lfm2.5-thinking-1.2b",
+        )
+
+        self.assertEqual(response.text, "Hello! How can I assist you today?")
+
+    def test_duplicate_boxed_arithmetic_answer_is_collapsed(self) -> None:
+        self.runtime.mock_output = "The answer to 2+2 is 4.\n\n\\boxed{4}"
+
+        response = self.engine.generate(
+            "What is 2+2?",
+            model_id="lfm2.5-thinking-1.2b",
+        )
+
+        self.assertEqual(response.text, "The answer to 2+2 is 4.")
+
+    def test_bare_arithmetic_answer_drops_duplicate_latex_box(self) -> None:
+        self.runtime.mock_output = "4. \n\n\\boxed{4}"
+
+        response = self.engine.generate(
+            "What is 2+2?",
+            model_id="lfm2.5-thinking-1.2b",
+        )
+
+        self.assertEqual(response.text, "4.")
+
     def test_normal_answer_is_preserved(self) -> None:
         answer = "Binary search repeatedly halves the sorted search interval."
         self.runtime.mock_output = answer

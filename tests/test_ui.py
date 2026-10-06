@@ -19,7 +19,7 @@ from app.memory.manager import MemoryManager
 from app.memory.storage import MemoryStorage
 from app.ui.facade import ChatReply, WHISApplication, sanitize_assistant_text
 from app.ui.settings import UISettings, UISettingsStore
-from app.ui.window import MainWindow, format_reply
+from app.ui.window import MainWindow, format_reply, split_speech_sentences
 
 
 class _Variable:
@@ -120,7 +120,7 @@ class TestDesktopUI(unittest.TestCase):
             elapsed_seconds=0.1,
         )
         audio = MagicMock()
-        audio.speak.return_value.success = True
+        audio.speak_sentences.return_value.success = True
         with tempfile.TemporaryDirectory() as temp_dir:
             app = WHISApplication(
                 router=router,
@@ -134,10 +134,10 @@ class TestDesktopUI(unittest.TestCase):
 
             window._start_request("What is 2+2?", use_agent=False, confirmed=False)
             self._wait_for_workers(window)
-            self._wait_for_workers(window)
             window._poll_events()
+            self._wait_for_workers(window)
 
-            audio.speak.assert_called_once_with("4")
+            audio.speak_sentences.assert_called_once_with(("4",))
             self.assertIn(
                 "WHIS (local):\n4",
                 [call.args[-1] for call in window.conversation.insert.call_args_list],
@@ -157,10 +157,123 @@ class TestDesktopUI(unittest.TestCase):
         self._wait_for_workers(window)
         window._poll_events()
 
-        self.application.speak.assert_not_called()
+        self.application.speak_sentences.assert_not_called()
         self.assertIn(
             "WHIS (local · lfm2.5-thinking-1.2b):\n4",
             [call.args[-1] for call in window.conversation.insert.call_args_list],
+        )
+
+    def test_ui_displays_response_while_tts_playback_is_blocked(self) -> None:
+        playback_started = threading.Event()
+        finish_playback = threading.Event()
+        self.application.settings = UISettings(tts_enabled=True)
+        self.application.chat.return_value = ChatReply(
+            text="Hi",
+            backend="local",
+            model_id="lfm2.5-thinking-1.2b",
+            elapsed_seconds=0.1,
+        )
+
+        def blocking_speak(sentences):
+            playback_started.set()
+            finish_playback.wait(timeout=5)
+            return MagicMock(success=True, error=None)
+
+        self.application.speak_sentences.side_effect = blocking_speak
+        window = self._window()
+        window._start_request("Hi", use_agent=False, confirmed=False)
+        deadline = time.monotonic() + 5
+        while not window._events.qsize() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        window._poll_events()
+
+        try:
+            self.assertTrue(playback_started.wait(timeout=2))
+            rendered = [call.args[-1] for call in window.conversation.insert.call_args_list]
+            self.assertIn("WHIS (local · lfm2.5-thinking-1.2b):\nHi", rendered)
+        finally:
+            finish_playback.set()
+            self._wait_for_workers(window)
+
+    def test_sentence_speech_queue_preserves_order_and_short_answers_stay_single(self) -> None:
+        self.assertEqual(split_speech_sentences("Hi"), ("Hi",))
+        self.assertEqual(
+            split_speech_sentences("First sentence. Second sentence! Third?"),
+            ("First sentence.", "Second sentence!", "Third?"),
+        )
+        self.application.settings = UISettings(tts_enabled=True)
+        self.application.speak_sentences.return_value = MagicMock(success=True, error=None)
+        window = self._window()
+
+        window._queue_speech("First sentence. Second sentence! Third?")
+        self._wait_for_workers(window)
+
+        self.assertEqual(
+            [call.args[0] for call in self.application.speak_sentences.call_args_list],
+            [("First sentence.", "Second sentence!", "Third?")],
+        )
+
+    def test_speech_queue_prevents_overlapping_playback(self) -> None:
+        active = 0
+        maximum_active = 0
+        state_lock = threading.Lock()
+        second_started = threading.Event()
+        release_first = threading.Event()
+        self.application.settings = UISettings(tts_enabled=True)
+
+        def track_speech(sentences):
+            nonlocal active, maximum_active
+            text = sentences[0]
+            with state_lock:
+                active += 1
+                maximum_active = max(maximum_active, active)
+                if text == "Second.":
+                    second_started.set()
+            if text == "First.":
+                release_first.wait(timeout=20)
+            with state_lock:
+                active -= 1
+            return MagicMock(success=True, error=None)
+
+        self.application.speak_sentences.side_effect = track_speech
+        window = self._window()
+        window._queue_speech("First.")
+        window._queue_speech("Second.")
+        try:
+            self.assertFalse(second_started.wait(timeout=0.05))
+        finally:
+            release_first.set()
+        self.assertTrue(second_started.wait(timeout=5))
+        self._wait_for_workers(window)
+
+        self.assertEqual(maximum_active, 1)
+        self.assertEqual(
+            [call.args[0] for call in self.application.speak_sentences.call_args_list],
+            [("First.",), ("Second.",)],
+        )
+
+    def test_stop_speaking_clears_queued_responses(self) -> None:
+        playback_started = threading.Event()
+        finish_playback = threading.Event()
+        self.application.settings = UISettings(tts_enabled=True)
+
+        def blocking_speak(sentences):
+            playback_started.set()
+            finish_playback.wait(timeout=5)
+            return MagicMock(success=False, error="Speech was cancelled.")
+
+        self.application.speak_sentences.side_effect = blocking_speak
+        window = self._window()
+        window._queue_speech("Current sentence.")
+        self.assertTrue(playback_started.wait(timeout=2))
+        window._queue_speech("Queued sentence must not play.")
+        window._stop_speech_nonblocking()
+        finish_playback.set()
+        self._wait_for_workers(window)
+
+        self.assertEqual(
+            [call.args[0] for call in self.application.speak_sentences.call_args_list],
+            [("Current sentence.",)],
         )
 
     def test_chat_passes_selected_routing_mode_through_facade(self) -> None:
@@ -367,6 +480,23 @@ class TestDesktopUI(unittest.TestCase):
 
         self.assertTrue(result.success)
         audio.speak.assert_called_once_with("4")
+
+    def test_sentence_speech_output_reuses_the_final_answer_cleaner(self) -> None:
+        audio = MagicMock()
+        audio.speak_sentences.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            result = app.speak_sentences((
+                "The user asks 2+2. Final Answer: 4",
+            ))
+
+        self.assertTrue(result.success)
+        audio.speak_sentences.assert_called_once_with(("4",))
 
     def test_speech_output_stays_disabled_when_setting_is_off(self) -> None:
         audio = MagicMock()

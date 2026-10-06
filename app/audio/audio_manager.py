@@ -102,6 +102,14 @@ class AudioManager:
             volume=volume,
         )
 
+    def warm_up(self) -> bool:
+        """Warm the isolated Kokoro pipeline without blocking the UI caller."""
+        return self._tts.warm_up()
+
+    def speak_sentences(self, sentences: tuple[str, ...]) -> SpeechSynthesisResult:
+        """Speak ordered sentence chunks while preparing the next chunk."""
+        return self._tts.speak_sentences(sentences)
+
     def stop_speaking(self) -> None:
         """Cancel active synthesis or playback."""
         self._tts.stop_speaking()

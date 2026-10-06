@@ -184,6 +184,24 @@ class WHISApplication:
             )
         return self.audio_manager.speak(cleaned_text)
 
+    def warm_up_tts(self) -> bool:
+        if not self.settings.tts_enabled:
+            return False
+        return self.audio_manager.warm_up()
+
+    def speak_sentences(self, sentences: tuple[str, ...]) -> SpeechSynthesisResult:
+        if not self.settings.tts_enabled:
+            raise RuntimeError("Voice output is disabled in WHIS settings.")
+        cleaned = tuple(sanitize_assistant_text(sentence) for sentence in sentences)
+        if any(sentence == _NO_FINAL_ANSWER for sentence in cleaned):
+            return SpeechSynthesisResult(
+                success=False,
+                text=" ".join(sentences),
+                backend="kokoro",
+                error="No final response is available for speech.",
+            )
+        return self.audio_manager.speak_sentences(cleaned)
+
     def stop_speaking(self) -> None:
         self.audio_manager.stop_speaking()
 

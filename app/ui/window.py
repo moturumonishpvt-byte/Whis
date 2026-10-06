@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 from queue import Empty, Queue
+import re
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from app.ai.router import RoutingPolicy
-from app.ui.facade import ChatReply, WHISApplication
+from app.ui.facade import ChatReply, WHISApplication, sanitize_assistant_text
 from app.ui.settings import UISettings
 
 logger = logging.getLogger(__name__)
+_SPEECH_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+_NO_FINAL_ANSWER = "The model returned internal reasoning without a separate final answer."
+
+
+def split_speech_sentences(text: str) -> tuple[str, ...]:
+    """Split a cleaned answer into ordered, non-empty sentence-sized speech chunks."""
+    return tuple(
+        sentence
+        for sentence in (part.strip() for part in _SPEECH_SENTENCE_BOUNDARY.split(text))
+        if sentence
+    )
 
 
 def format_reply(reply: ChatReply) -> str:
@@ -38,6 +51,10 @@ class MainWindow:
         self._cancel_event: Optional[threading.Event] = None
         self._busy = False
         self._speech_active = False
+        self._active_speech_cancel_event: Optional[threading.Event] = None
+        self._speech_queue: Queue[tuple[tuple[str, ...], threading.Event]] = Queue()
+        self._speech_queue_lock = threading.Lock()
+        self._speech_worker_active = False
         self._closing = False
         self._closed = False
         self._workers: set[threading.Thread] = set()
@@ -51,7 +68,9 @@ class MainWindow:
 
         self._build_widgets()
         self._refresh_status()
-        self.root.after(100, self._poll_events)
+        self.root.after(20, self._poll_events)
+        if self.application.settings.tts_enabled:
+            self._start_worker(self.application.warm_up_tts)
 
     def _build_widgets(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -170,30 +189,60 @@ class MainWindow:
                 else:
                     reply = self.application.chat(prompt)
                 self._events.put(("reply", (prompt, use_agent, reply, cancel_event)))
-                if (
-                    reply.success
-                    and self.application.settings.tts_enabled
-                    and not cancel_event.is_set()
-                ):
-                    self._speak_in_background(reply.text)
             except Exception:
                 logger.exception("WHIS request failed.")
                 self._events.put(("error", "Request failed. Check the WHIS log for details."))
 
         self._start_worker(worker)
 
-    def _speak_in_background(self, text: str) -> None:
-        self._events.put(("speech_started", None))
+    def _queue_speech(self, text: str) -> None:
+        if not text.strip() or text == _NO_FINAL_ANSWER:
+            return
+        sentences = split_speech_sentences(text)
+        if not sentences:
+            return
+        cancel_event = threading.Event()
+        with self._speech_queue_lock:
+            self._speech_queue.put((sentences, cancel_event))
+            if self._speech_worker_active:
+                return
+            self._speech_worker_active = True
+            self._start_worker(self._drain_speech_queue)
 
-        def worker() -> None:
+    def _drain_speech_queue(self) -> None:
+        while True:
             try:
-                result = self.application.speak(text)
-                self._events.put(("speech", (result.success, result.error)))
-            except Exception:
-                logger.exception("WHIS voice output failed.")
-                self._events.put(("speech", (False, None)))
+                sentences, cancel_event = self._speech_queue.get_nowait()
+            except Empty:
+                with self._speech_queue_lock:
+                    if self._speech_queue.empty():
+                        self._speech_worker_active = False
+                        self._active_speech_cancel_event = None
+                        return
+                continue
 
-        self._start_worker(worker)
+            with self._speech_queue_lock:
+                self._active_speech_cancel_event = cancel_event
+            succeeded = True
+            error: Optional[str] = None
+            self._events.put(("speech_started", None))
+            if cancel_event.is_set():
+                succeeded = False
+                error = "Speech was cancelled."
+            else:
+                try:
+                    result = self.application.speak_sentences(sentences)
+                    succeeded = result.success
+                    error = result.error
+                except Exception:
+                    logger.exception("WHIS voice output failed.")
+                    succeeded = False
+                    error = "Speech failed."
+            self._events.put(("speech", (succeeded, error)))
+            self._speech_queue.task_done()
+            with self._speech_queue_lock:
+                if self._active_speech_cancel_event is cancel_event:
+                    self._active_speech_cancel_event = None
 
     def start_voice_input(self) -> None:
         if self._busy or self._closing:
@@ -220,7 +269,7 @@ class MainWindow:
 
     def cancel_request(self) -> None:
         if self._speech_active:
-            self.application.stop_speaking()
+            self._stop_speech_nonblocking()
             self._speech_active = False
             self.activity_var.set("Speech stopped")
             if not self._busy:
@@ -229,9 +278,22 @@ class MainWindow:
         if self._cancel_event is None or not self._busy:
             return
         self._cancel_event.set()
-        self.application.stop_speaking()
+        self._stop_speech_nonblocking()
         self.activity_var.set("Cancel requested; waiting for the current backend call to finish...")
         self.stop_button.configure(state="disabled")
+
+    def _stop_speech_nonblocking(self) -> None:
+        with self._speech_queue_lock:
+            if self._active_speech_cancel_event is not None:
+                self._active_speech_cancel_event.set()
+            while True:
+                try:
+                    _, queued_cancel = self._speech_queue.get_nowait()
+                except Empty:
+                    break
+                queued_cancel.set()
+                self._speech_queue.task_done()
+        self._start_worker(self.application.stop_speaking)
 
     def _start_worker(self, target: Callable[[], None]) -> None:
         def run() -> None:
@@ -289,7 +351,7 @@ class MainWindow:
                 elif kind == "speech_started":
                     self._speech_active = True
                     self.stop_button.configure(state="normal")
-                    self.activity_var.set("Speaking response...")
+                    self.activity_var.set("Preparing voice response...")
                 elif kind == "activity":
                     self.activity_var.set(str(payload))
                     self._refresh_status()
@@ -297,7 +359,7 @@ class MainWindow:
                     self._refresh_status()
         except Empty:
             pass
-        self.root.after(100, self._poll_events)
+        self.root.after(20, self._poll_events)
 
     def _handle_reply(
         self,
@@ -306,6 +368,9 @@ class MainWindow:
         reply: ChatReply,
         cancel_event: threading.Event,
     ) -> None:
+        clean_text = sanitize_assistant_text(reply.text)
+        if clean_text != reply.text:
+            reply = replace(reply, text=clean_text)
         cancellation_requested = cancel_event.is_set()
         if cancellation_requested and not use_agent:
             self._append_conversation("WHIS:\nRequest canceled; the backend call completed in the background.")
@@ -322,6 +387,13 @@ class MainWindow:
                 self._start_request(prompt, use_agent=True, confirmed=True)
                 return
         self._append_conversation(format_reply(reply))
+        if (
+            reply.success
+            and self.application.settings.tts_enabled
+            and not cancellation_requested
+            and reply.text != _NO_FINAL_ANSWER
+        ):
+            self._queue_speech(reply.text)
         if reply.activities:
             self.activity_var.set(" → ".join(reply.activities))
         elif reply.success:
@@ -481,7 +553,7 @@ class MainWindow:
         self._closing = True
         if self._cancel_event is not None:
             self._cancel_event.set()
-        self.application.stop_speaking()
+        self._stop_speech_nonblocking()
         self.activity_var.set("Closing after the current backend operation finishes...")
         self._finish_close_when_idle()
 

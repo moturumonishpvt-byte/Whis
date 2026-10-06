@@ -48,7 +48,9 @@ logger = logging.getLogger(__name__)
 _THINKING_PREFIX = re.compile(
     r"^\s*(?:\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
     r"okay, let me (?:think|process|reason)|let me (?:think|process|reason)|"
-    r"the user asks\b|first,? considering\b|we need to (?:answer|respond)\b)",
+    r"the user (?:asks|greeted|requested)\b|as whis\b|"
+    r"i will (?:acknowledge|respond|answer)\b|"
+    r"first,? considering\b|we need to (?:answer|respond)\b)",
     re.IGNORECASE,
 )
 _REASONING_CONTENT = re.compile(
@@ -57,12 +59,19 @@ _REASONING_CONTENT = re.compile(
     re.IGNORECASE,
 )
 _FINAL_ANSWER_HEADER = re.compile(
-    r"(?i)\b(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
+    r"(?i)\b(?:\*\*)?(?:final answer|final response|response|answer)(?:\*\*)?\s*[:\-]\s*"
 )
 _FINAL_ANSWER_CLAIM = re.compile(
-    r"(?i)\b(?:the )?(?:final )?answer is\s+(.{1,120}?)\s*[.!]?\s*$"
+    r"(?i)\b(?:the )?(?:final )?answer(?:\s+to\s+[^.!?\n]+)?\s+is\s+"
+    r"(.{1,120}?)\s*[.!]?\s*$"
 )
+_BOXED_ANSWER = re.compile(r"\\boxed\{([^{}]+)\}")
 _THINKING_END = re.compile(r"</think>|</analysis>|\[/think\]|\[/analysis\]", re.IGNORECASE)
+_META_RESPONSE_LINE = re.compile(
+    r"^\s*(?:\*{1,2}\s*$|\(?\s*(?:note|internal reasoning|analysis)\s*:|"
+    r"\(?\s*since the user requested\b).*$",
+    re.IGNORECASE,
+)
 
 
 # ------------------------------------------------------------------
@@ -101,6 +110,9 @@ class IncompleteResponseError(InferenceError):
 
 def extract_final_answer(text: str) -> Optional[str]:
     """Extract a separated answer or reject a response containing only reasoning."""
+    text = "\n".join(
+        line for line in text.splitlines() if not _META_RESPONSE_LINE.match(line)
+    ).strip()
     if not text.strip():
         return None
     thinking_ends = list(_THINKING_END.finditer(text))
@@ -131,6 +143,40 @@ def extract_final_answer(text: str) -> Optional[str]:
     answer_header = _FINAL_ANSWER_HEADER.search(text)
     if answer_header is not None:
         return text[answer_header.end():].strip() or None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) > 1:
+        last_boxed = _BOXED_ANSWER.fullmatch(lines[-1])
+        if (
+            last_boxed is not None
+            and lines[-2].rstrip(".!").strip() == last_boxed.group(1).strip()
+        ):
+            return lines[-2]
+        for line in lines[:-1]:
+            claim = _FINAL_ANSWER_CLAIM.search(line)
+            if claim is not None:
+                claimed_value = claim.group(1).strip().rstrip(".!")
+                last_line = lines[-1]
+                boxed = _BOXED_ANSWER.fullmatch(last_line)
+                if claimed_value == last_line.rstrip(".!") or (
+                    boxed is not None and claimed_value == boxed.group(1).strip()
+                ):
+                    return line
+    for line in lines:
+        boxed_answers = list(_BOXED_ANSWER.finditer(line))
+        without_boxed = _BOXED_ANSWER.sub("", line).strip()
+        if (
+            boxed_answers
+            and without_boxed.rstrip(".!").strip()
+            == boxed_answers[-1].group(1).strip()
+        ):
+            return without_boxed
+        claim = _FINAL_ANSWER_CLAIM.search(without_boxed)
+        if (
+            claim is not None
+            and boxed_answers
+            and claim.group(1).strip().rstrip(".!") == boxed_answers[-1].group(1).strip()
+        ):
+            return without_boxed
     if _THINKING_PREFIX.match(text):
         final_claims = list(_FINAL_ANSWER_CLAIM.finditer(text))
         if final_claims:

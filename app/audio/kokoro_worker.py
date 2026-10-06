@@ -25,6 +25,12 @@ def main() -> int:
                     pipeline = KPipeline(lang_code=requested_language)
                     language = requested_language
 
+                if request.get("warmup"):
+                    response = {"success": True}
+                    protocol_stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+                    protocol_stdout.flush()
+                    continue
+
                 import numpy as np
                 import soundfile as sf
 
