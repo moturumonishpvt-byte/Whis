@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -71,6 +72,11 @@ class TestDesktopUI(unittest.TestCase):
         with window._workers_lock:
             workers = list(window._workers)
         for worker in workers:
+            deadline = time.monotonic() + 5
+            while worker.ident is None and time.monotonic() < deadline:
+                time.sleep(0.001)
+            if worker.ident is None:
+                raise AssertionError("UI worker was not started.")
             worker.join(timeout=5)
 
     def test_window_initializes_and_registers_clean_close(self) -> None:
@@ -99,6 +105,62 @@ class TestDesktopUI(unittest.TestCase):
         window.conversation.insert.assert_any_call(
             "end",
             "WHIS (local · qwen3.5-4b):\nA sorted array is searched by halving the range.",
+        )
+
+    def test_ui_renders_and_speaks_only_the_extracted_final_answer(self) -> None:
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.route.return_value = RouterResponse(
+            text=(
+                "Let me think through the arithmetic carefully. "
+                "The user asks what 2+2 is. Final Answer: 4"
+            ),
+            success=True,
+            decision=RouteDecision("local", RoutingPolicy.AUTO, "test"),
+            elapsed_seconds=0.1,
+        )
+        audio = MagicMock()
+        audio.speak.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            self.application = app
+            window = self._window()
+
+            window._start_request("What is 2+2?", use_agent=False, confirmed=False)
+            self._wait_for_workers(window)
+            self._wait_for_workers(window)
+            window._poll_events()
+
+            audio.speak.assert_called_once_with("4")
+            self.assertIn(
+                "WHIS (local):\n4",
+                [call.args[-1] for call in window.conversation.insert.call_args_list],
+            )
+
+    def test_ui_does_not_start_speech_when_tts_setting_is_off(self) -> None:
+        self.application.settings = UISettings(tts_enabled=False)
+        self.application.chat.return_value = ChatReply(
+            text="4",
+            backend="local",
+            model_id="lfm2.5-thinking-1.2b",
+            elapsed_seconds=0.1,
+        )
+        window = self._window()
+
+        window._start_request("What is 2+2?", use_agent=False, confirmed=False)
+        self._wait_for_workers(window)
+        window._poll_events()
+
+        self.application.speak.assert_not_called()
+        self.assertIn(
+            "WHIS (local · lfm2.5-thinking-1.2b):\n4",
+            [call.args[-1] for call in window.conversation.insert.call_args_list],
         )
 
     def test_chat_passes_selected_routing_mode_through_facade(self) -> None:
@@ -159,6 +221,17 @@ class TestDesktopUI(unittest.TestCase):
 
             self.assertEqual(store.load(), settings)
             self.assertNotIn("api_key", store.path.read_text(encoding="utf-8").lower())
+
+    def test_voice_configuration_supplies_tts_default_without_overriding_saved_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UISettingsStore(Path(temp_dir) / "ui.yaml")
+            with patch(
+                "app.ui.settings.VoiceConfig.load",
+                return_value=MagicMock(voice_enabled=True, tts_enabled=True),
+            ):
+                self.assertTrue(store.load().tts_enabled)
+                store.save(UISettings(tts_enabled=False))
+                self.assertFalse(store.load().tts_enabled)
 
     def test_disabling_cloud_replaces_adapter_with_null_adapter(self) -> None:
         router = MagicMock()
@@ -295,6 +368,20 @@ class TestDesktopUI(unittest.TestCase):
         self.assertTrue(result.success)
         audio.speak.assert_called_once_with("4")
 
+    def test_speech_output_stays_disabled_when_setting_is_off(self) -> None:
+        audio = MagicMock()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=False))
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                app.speak("4")
+
+        audio.speak.assert_not_called()
+
     def test_internal_reasoning_without_answer_is_not_sent_to_tts(self) -> None:
         audio = MagicMock()
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -380,6 +467,18 @@ class TestDesktopUI(unittest.TestCase):
         thought = "[Start thinking]\nsecret reasoning\nFinal Answer: 4"
         self.assertEqual(sanitize_assistant_text(thought), "4")
         self.assertNotIn("secret reasoning", sanitize_assistant_text(thought))
+
+    def test_unmarked_internal_reasoning_is_not_shown(self) -> None:
+        thought = (
+            "Let me think through this carefully. "
+            "The user asks what 2+2 is. Final Answer: 4"
+        )
+
+        result = sanitize_assistant_text(thought)
+
+        self.assertEqual(result, "4")
+        self.assertNotIn("think", result.lower())
+        self.assertNotIn("user asks", result.lower())
 
     def test_reasoning_without_final_answer_is_withheld(self) -> None:
         result = sanitize_assistant_text("[Start thinking]\nsecret reasoning")

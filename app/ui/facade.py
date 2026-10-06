@@ -9,6 +9,7 @@ import threading
 from typing import Callable, Optional
 
 from app.ai.cloud import CloudAdapter, NullCloudAdapter, OpenAIAdapter
+from app.ai.inference import extract_final_answer
 from app.ai.router import ModelRouter, RouterError, RoutingPolicy
 from app.agents.assistant import AssistantAgent
 from app.audio import AudioManager, SpeechResult, SpeechSynthesisResult
@@ -17,42 +18,19 @@ from app.memory.models import MemoryRecord
 from app.ui.settings import UISettings, UISettingsStore
 
 logger = logging.getLogger(__name__)
-_PRIVATE_REASONING_MARKERS = ("[start thinking]", "<think>", "<analysis>")
-_FINAL_ANSWER_HEADER = re.compile(
-    r"(?im)^\s*(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
-)
 _ASSISTANT_TURN = re.compile(r"(?im)^\s*Assistant:\s*")
-_REASONING_END_MARKERS = ("</think>", "</analysis>", "[/think]", "[/analysis]")
+_NO_FINAL_ANSWER = "The model returned internal reasoning without a separate final answer."
 
 
 def sanitize_assistant_text(text: str) -> str:
-    """Remove echoed prompt turns and hide explicitly marked reasoning."""
+    """Remove echoed prompt turns and return only an extracted final answer."""
     text = text.strip()
     if text.lower().startswith("user:"):
         assistant_turns = list(_ASSISTANT_TURN.finditer(text))
         if assistant_turns:
             text = text[assistant_turns[-1].end():].strip()
 
-    lowered = text.lower()
-    marker_positions = [
-        position
-        for marker in _PRIVATE_REASONING_MARKERS
-        if (position := lowered.find(marker)) >= 0
-    ]
-    if not marker_positions:
-        return text
-
-    start = min(marker_positions)
-    answer_header = _FINAL_ANSWER_HEADER.search(text, start)
-    if answer_header is not None:
-        return text[answer_header.end():].strip()
-
-    for marker in _REASONING_END_MARKERS:
-        end = lowered.find(marker, start)
-        if end >= 0:
-            return text[end + len(marker):].strip()
-
-    return "The model returned internal reasoning without a separate final answer."
+    return extract_final_answer(text) or _NO_FINAL_ANSWER
 
 
 @dataclass(frozen=True)

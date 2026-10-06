@@ -57,7 +57,7 @@ _REASONING_CONTENT = re.compile(
     re.IGNORECASE,
 )
 _FINAL_ANSWER_HEADER = re.compile(
-    r"(?im)^\s*(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
+    r"(?i)\b(?:\*\*)?(?:final answer|answer)(?:\*\*)?\s*[:\-]\s*"
 )
 _FINAL_ANSWER_CLAIM = re.compile(
     r"(?i)\b(?:the )?(?:final )?answer is\s+(.{1,120}?)\s*[.!]?\s*$"
@@ -99,13 +99,35 @@ class IncompleteResponseError(InferenceError):
     """Raised when bounded recovery still produces no user-facing answer."""
 
 
-def _final_answer_or_none(text: str) -> Optional[str]:
+def extract_final_answer(text: str) -> Optional[str]:
     """Extract a separated answer or reject a response containing only reasoning."""
     if not text.strip():
         return None
     thinking_ends = list(_THINKING_END.finditer(text))
     if thinking_ends:
         return text[thinking_ends[-1].end():].strip() or None
+    thinking_starts = list(
+        re.finditer(r"\[start thinking\]|<think>|<analysis>", text, re.IGNORECASE)
+    )
+    if thinking_starts:
+        start = thinking_starts[0].end()
+        answer_header = _FINAL_ANSWER_HEADER.search(text, start)
+        if answer_header is not None:
+            return text[answer_header.end():].strip() or None
+        final_claims = list(_FINAL_ANSWER_CLAIM.finditer(text, start))
+        if final_claims:
+            return final_claims[-1].group(1).strip() or None
+        final_line = next(
+            (line.strip() for line in reversed(text.splitlines()) if line.strip()),
+            "",
+        )
+        if (
+            final_line
+            and len(final_line) <= 120
+            and not _REASONING_CONTENT.search(final_line)
+        ):
+            return final_line
+        return None
     answer_header = _FINAL_ANSWER_HEADER.search(text)
     if answer_header is not None:
         return text[answer_header.end():].strip() or None
@@ -321,7 +343,7 @@ class InferenceEngine:
                 model_id=target_id,
             ) from exc
 
-        response_text = _final_answer_or_none(inference_result.text)
+        response_text = extract_final_answer(inference_result.text)
         if response_text is None:
             recovery_config = replace(
                 config or GenerationConfig(),
@@ -359,7 +381,7 @@ class InferenceEngine:
                     f"Runtime error during recovery for '{target_id}': {exc}",
                     model_id=target_id,
                 ) from exc
-            response_text = _final_answer_or_none(inference_result.text)
+            response_text = extract_final_answer(inference_result.text)
             if response_text is None:
                 raise IncompleteResponseError(
                     "Model did not produce a final answer after one bounded recovery attempt.",

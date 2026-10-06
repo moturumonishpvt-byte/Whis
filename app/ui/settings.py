@@ -10,6 +10,7 @@ import yaml
 
 from app.ai.model_manager import PROJECT_ROOT
 from app.ai.router import RoutingPolicy
+from app.audio.voice_config import VoiceConfig
 
 DEFAULT_UI_SETTINGS_PATH = PROJECT_ROOT / "config" / "ui.yaml"
 _ROUTING_MODES = {policy.value for policy in RoutingPolicy}
@@ -45,19 +46,30 @@ class UISettingsStore:
         self.path = Path(path)
 
     def load(self) -> UISettings:
+        voice_config = VoiceConfig.load()
         if not self.path.exists():
-            return UISettings()
+            return UISettings(
+                voice_enabled=voice_config.voice_enabled,
+                tts_enabled=voice_config.tts_enabled,
+            )
         try:
             with self.path.open("r", encoding="utf-8") as settings_file:
                 values = yaml.safe_load(settings_file)
         except (OSError, yaml.YAMLError) as exc:
             raise ValueError(f"Could not load WHIS UI settings: {exc}") from exc
         if values is None:
-            return UISettings()
+            return UISettings(
+                voice_enabled=voice_config.voice_enabled,
+                tts_enabled=voice_config.tts_enabled,
+            )
         if not isinstance(values, dict):
             raise ValueError("WHIS UI settings must be a YAML mapping.")
         try:
-            return UISettings.from_mapping(values)
+            voice_defaults = {
+                "voice_enabled": voice_config.voice_enabled,
+                "tts_enabled": voice_config.tts_enabled,
+            }
+            return UISettings.from_mapping({**voice_defaults, **values})
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid WHIS UI settings: {exc}") from exc
 
