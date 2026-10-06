@@ -146,17 +146,21 @@ def understand_image(
     try:
         from app.ai.runtime import GenerationConfig
 
-        cfg = generation_config or GenerationConfig(max_new_tokens=512, temperature=0.1)
+        cfg = generation_config or GenerationConfig(max_new_tokens=512, temperature=0.1, image_path=str(resolved_image))
+        if getattr(cfg, "image_path", None) is None:
+            cfg = GenerationConfig(
+                max_new_tokens=cfg.max_new_tokens,
+                temperature=cfg.temperature,
+                timeout=cfg.timeout,
+                stop_sequences=cfg.stop_sequences,
+                image_path=str(resolved_image),
+            )
 
-        # Build a modified command that includes --image for the VLM
-        import subprocess
         import time as _time
 
         t_start = _time.monotonic()
 
         # Use the multimodal generate path via LlamaCppRuntime
-        # The existing build_command already attaches --mmproj for vlm models
-        # We pass the image via a modified prompt approach
         result = runtime_adapter.generate(
             model=model_def,
             prompt=full_prompt,

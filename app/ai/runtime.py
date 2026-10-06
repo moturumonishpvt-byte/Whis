@@ -12,6 +12,7 @@ from enum import Enum
 import logging
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Union
@@ -100,6 +101,7 @@ class GenerationConfig:
     temperature: float = 0.8
     timeout: float = 120.0  # seconds before generation is killed
     stop_sequences: Optional[List[str]] = None
+    image_path: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.max_new_tokens < 1:
@@ -272,6 +274,38 @@ class LlamaCppRuntime(RuntimeAdapter):
             return p
         return (self.project_root / p).resolve()
 
+    def resolve_executable(self, target: Optional[str] = None) -> str:
+        """Resolve executable path safely, preferring real PATH binaries over 0-byte repo stubs."""
+        exe = target or self.config.executable
+        p = Path(exe)
+
+        # Check if the target points to a 0-byte stub
+        is_stub = False
+        if p.is_file() and p.stat().st_size == 0:
+            is_stub = True
+        elif (self.project_root / p).is_file() and (self.project_root / p).stat().st_size == 0:
+            is_stub = True
+
+        if is_stub:
+            candidate = p.name
+            which_path = shutil.which(candidate) or shutil.which(p.stem)
+            if which_path and Path(which_path).stat().st_size > 0:
+                return which_path
+
+        # If it's a valid non-empty file, return its resolved path
+        if p.is_file() and p.stat().st_size > 0:
+            return str(p.resolve())
+        rel = (self.project_root / p).resolve()
+        if rel.is_file() and rel.stat().st_size > 0:
+            return str(rel)
+
+        # Look up on system PATH
+        which_path = shutil.which(exe)
+        if which_path and Path(which_path).stat().st_size > 0:
+            return which_path
+
+        return exe
+
     def build_command(self, model: ModelDefinition) -> List[str]:
         """Construct a safe argument list for invoking llama.cpp for the given model.
 
@@ -376,6 +410,9 @@ class LlamaCppRuntime(RuntimeAdapter):
         self._last_stderr = None
 
         cmd = self.build_command(model)
+        p0 = Path(cmd[0])
+        if (p0.is_file() and p0.stat().st_size == 0) or ((self.project_root / p0).is_file() and (self.project_root / p0).stat().st_size == 0):
+            cmd = [self.resolve_executable(cmd[0])] + cmd[1:]
         logger.debug("Starting llama.cpp process: %s", cmd)
 
         try:
@@ -522,6 +559,8 @@ class LlamaCppRuntime(RuntimeAdapter):
             resolved_mmproj = self.resolve_mmproj_path(model)
             if resolved_mmproj:
                 cmd.extend(["--mmproj", str(resolved_mmproj)])
+            if getattr(config, "image_path", None):
+                cmd.extend(["--image", str(config.image_path)])
 
         if self.config.threads is not None and self.config.threads > 0:
             cmd.extend(["-t", str(self.config.threads)])
@@ -533,7 +572,7 @@ class LlamaCppRuntime(RuntimeAdapter):
         return cmd
 
     @staticmethod
-    def _clean_output(raw_stdout: str) -> str:
+    def _clean_output(raw_stdout: str, prompt: Optional[str] = None) -> str:
         """Strip llama-cli ASCII banner, prompt echo, and trailing stats from stdout."""
         text = raw_stdout
         # Find start of conversation turn if banner was printed
@@ -556,6 +595,13 @@ class LlamaCppRuntime(RuntimeAdapter):
         cleaned = "\n".join(lines).strip()
         if cleaned.startswith("Assistant:"):
             cleaned = cleaned[len("Assistant:") :].strip()
+
+        # Clean prompt echo for multiline or multimodal prompts if still present
+        if prompt:
+            clean_p = prompt.replace("<image>\n", "").replace("<image>", "").strip()
+            if clean_p and cleaned.startswith(clean_p):
+                cleaned = cleaned[len(clean_p) :].strip()
+
         return cleaned
 
     def generate(
@@ -583,6 +629,9 @@ class LlamaCppRuntime(RuntimeAdapter):
         """
         cfg = config or GenerationConfig()
         cmd = self._build_generate_command(model, prompt, cfg)
+        p0 = Path(cmd[0])
+        if (p0.is_file() and p0.stat().st_size == 0) or ((self.project_root / p0).is_file() and (self.project_root / p0).stat().st_size == 0):
+            cmd = [self.resolve_executable(cmd[0])] + cmd[1:]
         logger.debug("Generating with llama.cpp command: %s", cmd)
 
         t_start = time.monotonic()
@@ -627,7 +676,7 @@ class LlamaCppRuntime(RuntimeAdapter):
             )
 
         # Clean llama-cli banner and timing lines if present
-        generated_text = self._clean_output(stdout)
+        generated_text = self._clean_output(stdout, prompt=prompt)
 
         # Rough token estimates (chars / 4)
         prompt_tokens_est = max(1, int(len(prompt) / 4))

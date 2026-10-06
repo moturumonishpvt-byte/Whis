@@ -94,7 +94,15 @@ class OCREngine:
             model_def = registry.get(model_id)
 
             is_experimental = model_def.is_experimental
-            cfg = generation_config or GenerationConfig(max_new_tokens=1024, temperature=0.0)
+            cfg = generation_config or GenerationConfig(max_new_tokens=1024, temperature=0.0, image_path=str(resolved_path))
+            if getattr(cfg, "image_path", None) is None:
+                cfg = GenerationConfig(
+                    max_new_tokens=cfg.max_new_tokens,
+                    temperature=cfg.temperature,
+                    timeout=cfg.timeout,
+                    stop_sequences=cfg.stop_sequences,
+                    image_path=str(resolved_path),
+                )
 
             # Prompt for OCR model
             full_prompt = f"<image>\n{OCR_PROMPT}"
