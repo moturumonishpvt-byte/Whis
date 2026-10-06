@@ -1,3 +1,20 @@
+from app.ai.cloud import (
+    CloudAdapter,
+    CloudAdapterError,
+    CloudNotConfiguredError,
+    CloudProvider,
+    CloudProviderUnavailableError,
+    CloudResponse,
+    NullCloudAdapter,
+    OpenAIAdapter,
+)
+from app.ai.router import (
+    ModelRouter,
+    RouteDecision,
+    RouterError,
+    RouterResponse,
+    RoutingPolicy,
+)
 from app.ai.cache import (
     CacheState,
     DEFAULT_MAX_CACHE_ENTRIES,
@@ -80,6 +97,19 @@ from app.ai.unload import (
 
 __all__ = [
     "BuiltContext",
+    "CloudAdapter",
+    "CloudAdapterError",
+    "CloudNotConfiguredError",
+    "CloudProvider",
+    "CloudProviderUnavailableError",
+    "CloudResponse",
+    "ModelRouter",
+    "NullCloudAdapter",
+    "OpenAIAdapter",
+    "RouteDecision",
+    "RouterError",
+    "RouterResponse",
+    "RoutingPolicy",
     "CHARS_PER_TOKEN_ESTIMATE",
     "CacheState",
     "ContextBudget",
