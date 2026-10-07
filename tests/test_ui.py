@@ -143,6 +143,46 @@ class TestDesktopUI(unittest.TestCase):
                 [call.args[-1] for call in window.conversation.insert.call_args_list],
             )
 
+    def test_self_referential_commentary_is_removed_from_display_and_speech(self) -> None:
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.route.return_value = RouterResponse(
+            text=(
+                "Hello! How can I assist you today?\n\n"
+                "Final answer: Hello! How may I assist you?\n\n"
+                "However, adhering strictly to the instruction to avoid internal reasoning, "
+                "the simplest response is a greeting.\n\n"
+                "But to strictly avoid any internal steps: the user only said hi."
+            ),
+            success=True,
+            decision=RouteDecision("local", RoutingPolicy.AUTO, "test"),
+            elapsed_seconds=0.1,
+        )
+        audio = MagicMock()
+        audio.speak_sentences.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            self.application = app
+            window = self._window()
+
+            window._start_request("Hi", use_agent=False, confirmed=False)
+            self._wait_for_workers(window)
+            window._poll_events()
+            self._wait_for_workers(window)
+
+            audio.speak_sentences.assert_called_once_with(
+                ("Hello!", "How may I assist you?")
+            )
+            rendered = [call.args[-1] for call in window.conversation.insert.call_args_list]
+            self.assertIn("WHIS (local):\nHello! How may I assist you?", rendered)
+            self.assertFalse(any("adhering strictly" in text for text in rendered))
+
     def test_ui_does_not_start_speech_when_tts_setting_is_off(self) -> None:
         self.application.settings = UISettings(tts_enabled=False)
         self.application.chat.return_value = ChatReply(

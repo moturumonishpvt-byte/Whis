@@ -284,6 +284,29 @@ class TestInferenceEngine(unittest.TestCase):
 
         self.assertEqual(response.text, "Hello! How can I assist you today?")
 
+    def test_self_referential_commentary_after_final_answer_is_removed(self) -> None:
+        self.runtime.mock_output = (
+            "Hello! How can I assist you today?\n\n"
+            "Final answer: Hello! How may I assist you?\n\n"
+            "However, adhering strictly to the instruction to avoid internal reasoning, "
+            "the simplest response is a greeting.\n\n"
+            "But to strictly avoid any internal steps: the user only said hi."
+        )
+
+        response = self.engine.generate("Hi", model_id="lfm2.5-thinking-1.2b")
+
+        self.assertEqual(response.text, "Hello! How may I assist you?")
+
+    def test_internal_reasoning_note_after_greeting_is_removed(self) -> None:
+        self.runtime.mock_output = (
+            "**  \nHello! How can I assist you today?  \n\n"
+            "*(No internal reasoning required; direct and helpful response.)*"
+        )
+
+        response = self.engine.generate("Hi", model_id="lfm2.5-thinking-1.2b")
+
+        self.assertEqual(response.text, "Hello! How can I assist you today?")
+
     def test_duplicate_boxed_arithmetic_answer_is_collapsed(self) -> None:
         self.runtime.mock_output = "The answer to 2+2 is 4.\n\n\\boxed{4}"
 
@@ -303,6 +326,13 @@ class TestInferenceEngine(unittest.TestCase):
         )
 
         self.assertEqual(response.text, "4.")
+
+    def test_standalone_boxed_answer_is_unwrapped(self) -> None:
+        self.runtime.mock_output = r"\boxed{4}"
+
+        response = self.engine.ask("What is 2+2?")
+
+        self.assertEqual(response.text, "4")
 
     def test_normal_answer_is_preserved(self) -> None:
         answer = "Binary search repeatedly halves the sorted search interval."

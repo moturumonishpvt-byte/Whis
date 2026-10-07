@@ -68,9 +68,19 @@ _FINAL_ANSWER_CLAIM = re.compile(
 _BOXED_ANSWER = re.compile(r"\\boxed\{([^{}]+)\}")
 _THINKING_END = re.compile(r"</think>|</analysis>|\[/think\]|\[/analysis\]", re.IGNORECASE)
 _META_RESPONSE_LINE = re.compile(
-    r"^\s*(?:\*{1,2}\s*$|\(?\s*(?:note|internal reasoning|analysis)\s*:|"
+    r"^\s*(?:\*{1,2}\s*$|\*?\(?\s*(?:note|internal reasoning|analysis)\s*:|"
+    r"\*?\(?\s*no internal reasoning\b|"
     r"\(?\s*since the user requested\b).*$",
     re.IGNORECASE,
+)
+_SELF_REFERENTIAL_COMMENTARY = re.compile(
+    r"(?im)^\s*(?:"
+    r"however,\s+adhering\b|"
+    r"\(?\s*(?:though|but)\s+(?:the )?system\s+(?:says|instructs)\b|"
+    r"\(?\s*but\s+to\s+strictly\b|"
+    r"\*?\(?\s*per\s+(?:the )?system['’]s\s+instruction\b|"
+    r"\(?\s*assuming\s+(?:the )?user\b"
+    r").*$"
 )
 
 
@@ -110,6 +120,9 @@ class IncompleteResponseError(InferenceError):
 
 def extract_final_answer(text: str) -> Optional[str]:
     """Extract a separated answer or reject a response containing only reasoning."""
+    commentary = _SELF_REFERENTIAL_COMMENTARY.search(text)
+    if commentary is not None:
+        text = text[:commentary.start()].rstrip()
     text = "\n".join(
         line for line in text.splitlines() if not _META_RESPONSE_LINE.match(line)
     ).strip()
@@ -144,6 +157,10 @@ def extract_final_answer(text: str) -> Optional[str]:
     if answer_header is not None:
         return text[answer_header.end():].strip() or None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) == 1:
+        boxed_answer = _BOXED_ANSWER.fullmatch(lines[0])
+        if boxed_answer is not None:
+            return boxed_answer.group(1).strip() or None
     if len(lines) > 1:
         last_boxed = _BOXED_ANSWER.fullmatch(lines[-1])
         if (

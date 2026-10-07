@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+from queue import Empty, Queue
 import tempfile
 import threading
 import time
@@ -17,9 +19,17 @@ from app.audio.whisper_cpp import WhisperCppBackend, parse_whisper_transcript
 
 
 class _FakeWorker:
-    def __init__(self, responses: list[dict[str, object]]) -> None:
+    def __init__(
+        self,
+        responses: list[dict[str, object]],
+        block_stream_completion: bool = False,
+    ) -> None:
         self._responses = iter(responses)
         self._send_noise_line = True
+        self._lines: Queue[str] = Queue()
+        self._completion_gate = threading.Event()
+        if not block_stream_completion:
+            self._completion_gate.set()
         self.stdin = self
         self.stdout = self
         self.returncode = None
@@ -37,6 +47,24 @@ class _FakeWorker:
                 wav_file.setsampwidth(2)
                 wav_file.setframerate(24000)
                 wav_file.writeframes(b"\x00\x00" * 16)
+        if request.get("stream"):
+            import numpy as np
+
+            value = 0.1 if "First" in request["text"] else 0.2
+            samples = np.full(512, value, dtype="<f4")
+            def emit() -> None:
+                self._lines.put(json.dumps({
+                    "type": "audio_chunk",
+                    "data": base64.b64encode(samples.tobytes()).decode("ascii"),
+                }) + "\n")
+                self._completion_gate.wait(timeout=5)
+                self._lines.put(
+                    json.dumps({"type": "complete", "success": True}) + "\n"
+                )
+
+            threading.Thread(target=emit, daemon=True).start()
+        else:
+            self._lines.put(json.dumps(next(self._responses)) + "\n")
         return len(line)
 
     def flush(self) -> None:
@@ -46,7 +74,10 @@ class _FakeWorker:
         if self._send_noise_line:
             self._send_noise_line = False
             return "\n"
-        return json.dumps(next(self._responses)) + "\n"
+        try:
+            return self._lines.get(timeout=5)
+        except Empty:
+            return ""
 
     def wait(self, timeout=None):
         self.returncode = 0
@@ -54,12 +85,61 @@ class _FakeWorker:
 
     def terminate(self) -> None:
         self.returncode = 1
+        self._completion_gate.set()
 
     def kill(self) -> None:
         self.returncode = 1
 
     def close(self) -> None:
         return None
+
+
+class _FakeOutputStream:
+    def __init__(
+        self,
+        *,
+        callback,
+        on_output=None,
+        **_kwargs,
+    ) -> None:
+        self.callback = callback
+        self.on_output = on_output
+        self._stop_event = threading.Event()
+        self._finished = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        import numpy as np
+        import sounddevice as sd
+
+        def run() -> None:
+            try:
+                while not self._stop_event.is_set():
+                    output = np.zeros((16, 1), dtype=np.float32)
+                    try:
+                        self.callback(output, len(output), None, None)
+                    except (sd.CallbackAbort, sd.CallbackStop):
+                        return
+                    if np.any(output) and self.on_output is not None:
+                        self.on_output(output.copy())
+                    time.sleep(0.001)
+            finally:
+                self._finished.set()
+
+        self._thread = threading.Thread(target=run)
+        self._thread.daemon = True
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    def abort(self) -> None:
+        self.stop()
+
+    def close(self) -> None:
+        self.stop()
 
 
 class TestVoiceConfig(unittest.TestCase):
@@ -209,7 +289,7 @@ class TestKokoroTTS(unittest.TestCase):
         self.assertEqual(normalize_speech_text(original), "Whiss helps Whiss users.")
         self.assertEqual(original, "WHIS helps WHIS users.")
 
-    def test_worker_is_reused_and_temp_audio_is_cleaned(self) -> None:
+    def test_worker_is_reused_for_streamed_speech(self) -> None:
         worker = _FakeWorker([{"success": True}, {"success": True}])
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -218,19 +298,57 @@ class TestKokoroTTS(unittest.TestCase):
             service = KokoroTTSService(
                 VoiceConfig(kokoro_python_executable_path=python_path)
             )
-            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker) as popen, patch.object(
-                service, "_play_audio"
-            ):
+            self.addCleanup(service.close)
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker) as popen, patch(
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(**kwargs),
+            ) as output_stream:
                 first = service.speak("Hello WHIS.")
-                first_path = Path(worker.requests[0]["output_path"])
                 second = service.speak("Hello again.")
 
         self.assertTrue(first.success)
         self.assertTrue(second.success)
         self.assertEqual(first.text, "Hello WHIS.")
         self.assertEqual(popen.call_count, 1)
+        self.assertEqual(output_stream.call_count, 1)
         self.assertEqual(worker.requests[0]["text"], "Hello Whiss.")
-        self.assertFalse(first_path.exists())
+        self.assertTrue(worker.requests[0]["stream"])
+        self.assertNotIn("output_path", worker.requests[0])
+
+    def test_first_chunk_reaches_speaker_before_generation_completes(self) -> None:
+        worker = _FakeWorker([{"success": True}], block_stream_completion=True)
+        playback_started = threading.Event()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            python_path = Path(temp_dir) / "python.exe"
+            python_path.touch()
+            service = KokoroTTSService(
+                VoiceConfig(kokoro_python_executable_path=python_path)
+            )
+            self.addCleanup(service.close)
+            timings: dict[str, float] = {}
+            service._timing_observer = lambda name, at: timings.__setitem__(name, at)
+
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch(
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(
+                    **kwargs,
+                    on_output=lambda _audio: playback_started.set(),
+                ),
+            ):
+                result_box = []
+                thread = threading.Thread(
+                    target=lambda: result_box.append(service.speak("Hi."))
+                )
+                thread.start()
+                self.assertTrue(playback_started.wait(timeout=3))
+                self.assertFalse(worker._completion_gate.is_set())
+                worker._completion_gate.set()
+                thread.join(timeout=3)
+
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(result_box[0].success)
+        self.assertLess(timings["first_chunk_available"], timings["playback_started"])
+        self.assertIn("generation_started", timings)
 
     def test_warmup_loads_kokoro_in_the_reusable_worker(self) -> None:
         worker = _FakeWorker([{"success": True}])
@@ -241,18 +359,23 @@ class TestKokoroTTS(unittest.TestCase):
             service = KokoroTTSService(
                 VoiceConfig(kokoro_python_executable_path=python_path)
             )
+            self.addCleanup(service.close)
             with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker) as popen:
-                self.assertTrue(service.warm_up())
+                with patch(
+                    "sounddevice.OutputStream",
+                    side_effect=lambda **kwargs: _FakeOutputStream(**kwargs),
+                ) as output_stream:
+                    self.assertTrue(service.warm_up())
 
         self.assertEqual(popen.call_count, 1)
+        self.assertEqual(output_stream.call_count, 1)
         self.assertEqual(worker.requests[0]["warmup"], True)
         self.assertFalse(service.is_speaking)
 
-    def test_sentence_preparation_overlaps_prior_playback_and_preserves_order(self) -> None:
+    def test_streamed_sentence_chunks_preserve_order_on_one_output_stream(self) -> None:
         worker = _FakeWorker([{"success": True}, {"success": True}, {"success": True}])
-        playback_started = threading.Event()
-        release_playback = threading.Event()
-        result_box = []
+        outputs = []
+        timings: list[tuple[str, float]] = []
 
         with tempfile.TemporaryDirectory() as temp_dir:
             python_path = Path(temp_dir) / "python.exe"
@@ -260,65 +383,48 @@ class TestKokoroTTS(unittest.TestCase):
             service = KokoroTTSService(
                 VoiceConfig(kokoro_python_executable_path=python_path)
             )
+            self.addCleanup(service.close)
+            service._timing_observer = lambda name, stamp: timings.append((name, stamp))
 
-            def play_audio(path, cancel_event):
-                if not playback_started.is_set():
-                    playback_started.set()
-                    release_playback.wait(timeout=10)
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch(
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(
+                    **kwargs,
+                    on_output=outputs.append,
+                ),
+            ) as output_stream:
+                result = service.speak_sentences(("First sentence.", "Second sentence."))
 
-            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch.object(
-                service, "_play_audio", side_effect=play_audio
-            ):
-                thread = threading.Thread(
-                    target=lambda: result_box.append(
-                        service.speak_sentences(("First sentence.", "Second sentence."))
-                    )
-                )
-                thread.start()
-                self.assertTrue(playback_started.wait(timeout=5))
-                deadline = time.monotonic() + 5
-                while len(worker.requests) < 2 and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertGreaterEqual(len(worker.requests), 2)
-                release_playback.set()
-                thread.join(timeout=5)
-
-        self.assertFalse(thread.is_alive())
-        self.assertTrue(result_box[0].success)
+        self.assertTrue(result.success)
+        self.assertEqual(output_stream.call_count, 1)
+        for event_name in (
+            "tts_accepted",
+            "generation_started",
+            "first_chunk_available",
+            "playback_started",
+        ):
+            self.assertEqual(
+                sum(name == event_name for name, _stamp in timings),
+                1,
+                event_name,
+            )
+        event_times = dict(timings)
+        self.assertLess(
+            event_times["first_chunk_available"],
+            event_times["playback_started"],
+        )
         self.assertEqual(
             [request["text"] for request in worker.requests],
             ["First sentence.", "Second sentence."],
         )
-        self.assertTrue(
-            all(not Path(request["output_path"]).exists() for request in worker.requests)
-        )
+        heard = [samples[:, 0] for samples in outputs]
+        played = __import__("numpy").concatenate(heard)
+        nonzero = played[played != 0]
+        transition = next(index for index, value in enumerate(nonzero) if value > 0.15)
+        self.assertTrue((nonzero[:transition] < 0.15).all())
+        self.assertTrue((nonzero[transition:] > 0.15).all())
 
-    def test_stop_during_sentence_playback_cancels_and_cleans_prepared_audio(self) -> None:
-        worker = _FakeWorker([{"success": True}, {"success": True}])
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            python_path = Path(temp_dir) / "python.exe"
-            python_path.touch()
-            service = KokoroTTSService(
-                VoiceConfig(kokoro_python_executable_path=python_path)
-            )
-
-            def stop_on_playback(path, cancel_event):
-                service.stop_speaking()
-
-            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch(
-                "sounddevice.stop"
-            ), patch.object(service, "_play_audio", side_effect=stop_on_playback):
-                result = service.speak_sentences(("First sentence.", "Second sentence."))
-
-        self.assertFalse(result.success)
-        self.assertIn("cancelled", result.error.lower())
-        self.assertFalse(service.is_speaking)
-        self.assertTrue(
-            all(not Path(request["output_path"]).exists() for request in worker.requests)
-        )
-
-    def test_cancellation_stops_playback_and_cleans_temp_audio(self) -> None:
+    def test_wav_export_path_remains_available(self) -> None:
         worker = _FakeWorker([{"success": True}])
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -327,19 +433,50 @@ class TestKokoroTTS(unittest.TestCase):
             service = KokoroTTSService(
                 VoiceConfig(kokoro_python_executable_path=python_path)
             )
+            self.addCleanup(service.close)
+            output_path = Path(temp_dir) / "export.wav"
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch.object(
+                service, "_play_audio"
+            ):
+                result = service.speak("Export this sentence.", output_path=str(output_path))
+            output_created = output_path.is_file()
 
-            def cancel_during_play(path, event):
-                self.assertTrue(service.is_speaking)
-                service.stop_speaking()
+        self.assertTrue(result.success)
+        self.assertTrue(output_created)
+        self.assertNotIn("stream", worker.requests[0])
+
+    def test_stop_cancels_stream_and_clears_pending_chunks(self) -> None:
+        worker = _FakeWorker([{"success": True}], block_stream_completion=True)
+        playback_started = threading.Event()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            python_path = Path(temp_dir) / "python.exe"
+            python_path.touch()
+            service = KokoroTTSService(
+                VoiceConfig(kokoro_python_executable_path=python_path)
+            )
 
             with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch(
-                "sounddevice.stop"
-            ), patch.object(service, "_play_audio", side_effect=cancel_during_play):
-                result = service.speak("This will be canceled.")
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(
+                    **kwargs,
+                    on_output=lambda _audio: playback_started.set(),
+                ),
+            ):
+                result_box = []
+                thread = threading.Thread(
+                    target=lambda: result_box.append(
+                        service.speak_sentences(("First sentence.", "Second sentence."))
+                    )
+                )
+                thread.start()
+                self.assertTrue(playback_started.wait(timeout=3))
+                service.stop_speaking()
+                thread.join(timeout=3)
 
-        self.assertFalse(result.success)
-        self.assertIn("cancelled", result.error.lower())
-        self.assertFalse(Path(worker.requests[0]["output_path"]).exists())
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(result_box[0].success)
+        self.assertIn("cancelled", result_box[0].error.lower())
+        self.assertEqual(len(worker.requests), 1)
         self.assertFalse(service.is_speaking)
 
     def test_overlapping_speech_is_rejected(self) -> None:

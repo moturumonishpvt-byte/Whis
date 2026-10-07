@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+from dataclasses import dataclass, field
 import json
 import logging
-import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import threading
-from queue import Empty, Full, Queue
-from typing import Optional
+import time
+from queue import Empty, Queue
+from typing import Callable, Optional
 import wave
 
 from app.audio.text_to_speech import SpeechSynthesisResult
@@ -20,6 +21,18 @@ from app.audio.voice_config import VoiceConfig
 logger = logging.getLogger(__name__)
 _WHIS_WORD = re.compile(r"\bWHIS\b", re.IGNORECASE)
 _MAX_SPEECH_CHARS = 4096
+_STREAM_QUEUE_CHUNKS = 8
+
+
+@dataclass
+class _PlaybackState:
+    audio_queue: Queue[object]
+    producer_done: threading.Event
+    cancel_event: threading.Event
+    playback_finished: threading.Event = field(default_factory=threading.Event)
+    first_playback_time: list[float] = field(default_factory=list)
+    current_chunk: Optional[object] = None
+    chunk_offset: int = 0
 
 
 def normalize_speech_text(text: str) -> str:
@@ -34,11 +47,15 @@ class KokoroTTSService:
         self.config = config or VoiceConfig.load()
         self._worker: Optional[subprocess.Popen[str]] = None
         self._worker_lock = threading.Lock()
+        self._stream_lifecycle_lock = threading.Lock()
         self._speech_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._speaking = False
         self._synthesizing = False
         self._cancel_event: Optional[threading.Event] = None
+        self._output_stream: Optional[object] = None
+        self._playback_state: Optional[_PlaybackState] = None
+        self._timing_observer: Optional[Callable[[str, float], None]] = None
 
     @property
     def is_speaking(self) -> bool:
@@ -106,6 +123,7 @@ class KokoroTTSService:
                     return False
                 if not response_line or not isinstance(response, dict) or not response.get("success"):
                     raise RuntimeError("Kokoro pipeline warm-up failed.")
+            self._ensure_output_stream()
             return True
         except Exception as exc:
             logger.warning("Kokoro warm-up failed: %s", exc)
@@ -161,18 +179,13 @@ class KokoroTTSService:
                 error=f"Text exceeds {_MAX_SPEECH_CHARS} characters.",
             )
 
-        temporary_path: Optional[Path] = None
         audio_path: Optional[Path] = None
+        if output_path is None:
+            return self._stream_sentences_locked((text,), rate=rate, volume=volume)
         cancel_event = threading.Event()
         try:
-            if output_path is None:
-                fd, name = tempfile.mkstemp(prefix="whis-kokoro-", suffix=".wav")
-                os.close(fd)
-                temporary_path = Path(name)
-                audio_path = temporary_path
-            else:
-                audio_path = Path(output_path)
-                audio_path.parent.mkdir(parents=True, exist_ok=True)
+            audio_path = Path(output_path)
+            audio_path.parent.mkdir(parents=True, exist_ok=True)
 
             with self._state_lock:
                 self._speaking = True
@@ -214,11 +227,9 @@ class KokoroTTSService:
                 self._speaking = False
                 self._synthesizing = False
                 self._cancel_event = None
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
 
     def speak_sentences(self, sentences: tuple[str, ...]) -> SpeechSynthesisResult:
-        """Synthesize ahead one sentence while the preceding WAV is playing."""
+        """Stream ordered Kokoro chunks through one continuous speaker stream."""
         text = " ".join(sentences)
         if not self._speech_lock.acquire(blocking=False):
             return SpeechSynthesisResult(
@@ -244,46 +255,60 @@ class KokoroTTSService:
                 error="Speech sentences cannot be empty.",
             )
 
+        try:
+            return self._stream_sentences_locked(sentences)
+        finally:
+            self._speech_lock.release()
+
+    def _stream_sentences_locked(
+        self,
+        sentences: tuple[str, ...],
+        rate: int = 0,
+        volume: int = 100,
+    ) -> SpeechSynthesisResult:
+        text = " ".join(sentences)
+        self._record_timing("tts_accepted")
+        if not self.config.tts_enabled:
+            return SpeechSynthesisResult(
+                success=False,
+                text=text,
+                backend="kokoro",
+                error="Voice output is disabled in voice configuration.",
+            )
+        if not sentences or any(not sentence.strip() for sentence in sentences):
+            return SpeechSynthesisResult(
+                success=False,
+                text=text,
+                backend="kokoro",
+                error="Speech sentences cannot be empty.",
+            )
+
         cancel_event = threading.Event()
-        audio_queue: Queue[Path] = Queue(maxsize=1)
+        audio_queue: Queue[object] = Queue(maxsize=_STREAM_QUEUE_CHUNKS)
         producer_done = threading.Event()
+        playback_state = _PlaybackState(audio_queue, producer_done, cancel_event)
+        generation_started = threading.Event()
+        first_chunk_available = threading.Event()
         errors: list[Exception] = []
         with self._state_lock:
             self._speaking = True
             self._cancel_event = cancel_event
+            self._playback_state = playback_state
 
-        def prepare_audio() -> None:
+        def generate_audio() -> None:
             try:
                 for sentence in sentences:
                     if cancel_event.is_set():
                         return
-                    file_descriptor, filename = tempfile.mkstemp(
-                        prefix="whis-kokoro-queue-",
-                        suffix=".wav",
+                    self._stream_synthesize_audio(
+                        sentence,
+                        audio_queue,
+                        rate,
+                        volume,
+                        cancel_event,
+                        generation_started,
+                        first_chunk_available,
                     )
-                    os.close(file_descriptor)
-                    audio_path = Path(filename)
-                    try:
-                        self._synthesize_audio(
-                            sentence,
-                            audio_path,
-                            0,
-                            100,
-                            cancel_event,
-                        )
-                    except Exception as exc:
-                        audio_path.unlink(missing_ok=True)
-                        errors.append(exc)
-                        return
-                    while not cancel_event.is_set():
-                        try:
-                            audio_queue.put(audio_path, timeout=0.1)
-                            break
-                        except Full:
-                            continue
-                    else:
-                        audio_path.unlink(missing_ok=True)
-                        return
             except Exception as exc:
                 errors.append(exc)
                 cancel_event.set()
@@ -291,34 +316,29 @@ class KokoroTTSService:
                 producer_done.set()
 
         producer = threading.Thread(
-            target=prepare_audio,
-            name="whis-kokoro-sentence-preparer",
+            target=generate_audio,
+            name="whis-kokoro-audio-stream",
             daemon=False,
         )
         try:
+            with self._worker_lock:
+                self._start_worker()
+            self._ensure_output_stream()
             producer.start()
-            while not (producer_done.is_set() and audio_queue.empty()):
+            deadline = time.monotonic() + self.config.synthesis_timeout_seconds * max(
+                1, len(sentences)
+            )
+            while not playback_state.playback_finished.wait(timeout=0.05):
                 if cancel_event.is_set():
                     break
-                try:
-                    audio_path = audio_queue.get(timeout=0.05)
-                except Empty:
-                    continue
-                try:
-                    self._play_audio(audio_path, cancel_event)
-                except Exception as exc:
-                    errors.append(exc)
-                    cancel_event.set()
-                finally:
-                    audio_path.unlink(missing_ok=True)
-                if cancel_event.is_set():
-                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Kokoro speaker playback timed out.")
             producer.join()
-            while True:
-                try:
-                    audio_queue.get_nowait().unlink(missing_ok=True)
-                except Empty:
-                    break
+            if playback_state.first_playback_time:
+                self._record_timing(
+                    "playback_started",
+                    playback_state.first_playback_time[0],
+                )
             if cancel_event.is_set():
                 error = str(errors[0]) if errors else "Speech was cancelled."
                 return SpeechSynthesisResult(
@@ -331,6 +351,8 @@ class KokoroTTSService:
                 raise errors[0]
             return SpeechSynthesisResult(success=True, text=text, backend="kokoro")
         except Exception as exc:
+            cancel_event.set()
+            self.stop_speaking()
             logger.warning("Kokoro sentence playback failed: %s", exc)
             return SpeechSynthesisResult(
                 success=False,
@@ -339,19 +361,179 @@ class KokoroTTSService:
                 error=str(exc),
             )
         finally:
-            if cancel_event.is_set() and producer.ident is not None:
-                producer.join()
             if cancel_event.is_set():
-                while True:
-                    try:
-                        audio_queue.get_nowait().unlink(missing_ok=True)
-                    except Empty:
-                        break
+                self._clear_audio_queue(audio_queue)
+            if producer.ident is not None:
+                producer.join()
             with self._state_lock:
                 self._speaking = False
                 self._synthesizing = False
                 self._cancel_event = None
-            self._speech_lock.release()
+                self._playback_state = None
+
+    def _ensure_output_stream(self) -> None:
+        with self._stream_lifecycle_lock:
+            with self._state_lock:
+                if self._output_stream is not None:
+                    return
+            import sounddevice as sd
+
+            stream = sd.OutputStream(
+                samplerate=self.config.kokoro_sample_rate,
+                channels=1,
+                dtype="float32",
+                device=self.config.audio_output_device,
+                callback=self._output_callback,
+            )
+            with self._state_lock:
+                self._output_stream = stream
+            try:
+                stream.start()
+            except Exception:
+                with self._state_lock:
+                    if self._output_stream is stream:
+                        self._output_stream = None
+                stream.close()
+                raise
+
+    def _output_callback(self, outdata, frames, _time_info, _status) -> None:
+        import numpy as np
+
+        outdata.fill(0)
+        with self._state_lock:
+            state = self._playback_state
+        if state is None:
+            return
+        if state.cancel_event.is_set():
+            state.current_chunk = None
+            state.playback_finished.set()
+            return
+        written = 0
+        while written < frames:
+            if (
+                state.current_chunk is None
+                or state.chunk_offset >= len(state.current_chunk)
+            ):
+                try:
+                    state.current_chunk = np.asarray(
+                        state.audio_queue.get_nowait(),
+                        dtype=np.float32,
+                    )
+                    state.chunk_offset = 0
+                except Empty:
+                    if state.producer_done.is_set():
+                        state.playback_finished.set()
+                    break
+            available = min(
+                frames - written,
+                len(state.current_chunk) - state.chunk_offset,
+            )
+            outdata[written:written + available, 0] = state.current_chunk[
+                state.chunk_offset:state.chunk_offset + available
+            ]
+            written += available
+            state.chunk_offset += available
+        if not state.first_playback_time and np.any(outdata):
+            state.first_playback_time.append(time.monotonic())
+
+    def _record_timing(self, event: str, timestamp: Optional[float] = None) -> None:
+        measured_at = time.monotonic() if timestamp is None else timestamp
+        logger.debug("Kokoro timing %s at %.6f", event, measured_at)
+        if self._timing_observer is not None:
+            self._timing_observer(event, measured_at)
+
+    @staticmethod
+    def _clear_audio_queue(audio_queue: Queue[object]) -> None:
+        while True:
+            try:
+                audio_queue.get_nowait()
+            except Empty:
+                return
+
+    def _stream_synthesize_audio(
+        self,
+        text: str,
+        audio_queue: Queue[object],
+        rate: int,
+        volume: int,
+        cancel_event: threading.Event,
+        generation_started: threading.Event,
+        first_chunk_available: threading.Event,
+    ) -> None:
+        with self._state_lock:
+            self._synthesizing = True
+            self._cancel_event = cancel_event
+        try:
+            if cancel_event.is_set():
+                raise RuntimeError("Speech was cancelled.")
+            with self._worker_lock:
+                worker = self._start_worker()
+                if worker.stdin is None or worker.stdout is None:
+                    raise RuntimeError("Kokoro worker pipes are unavailable.")
+                if not generation_started.is_set():
+                    generation_started.set()
+                    self._record_timing("generation_started")
+                worker.stdin.write(json.dumps({
+                    "stream": True,
+                    "text": normalize_speech_text(text),
+                    "voice": self.config.kokoro_voice,
+                    "language": self.config.kokoro_language,
+                    "sample_rate": self.config.kokoro_sample_rate,
+                    "rate": max(-10, min(10, rate)),
+                    "volume": max(0, min(100, volume)),
+                }) + "\n")
+                worker.stdin.flush()
+                timer = threading.Timer(
+                    self.config.synthesis_timeout_seconds,
+                    self._timeout_worker,
+                    args=(worker,),
+                )
+                timer.start()
+                try:
+                    while True:
+                        response_line = worker.stdout.readline()
+                        if not response_line:
+                            raise RuntimeError("Kokoro worker exited without a response.")
+                        try:
+                            response = json.loads(response_line)
+                        except json.JSONDecodeError:
+                            logger.debug("Ignoring non-protocol output from Kokoro worker.")
+                            continue
+                        if not isinstance(response, dict):
+                            continue
+                        if response.get("type") == "audio_chunk":
+                            import numpy as np
+
+                            samples = np.frombuffer(
+                                base64.b64decode(str(response.get("data", ""))),
+                                dtype="<f4",
+                            ).copy()
+                            if samples.size == 0:
+                                continue
+                            if cancel_event.is_set():
+                                raise RuntimeError("Speech was cancelled.")
+                            if not first_chunk_available.is_set():
+                                first_chunk_available.set()
+                                self._record_timing("first_chunk_available")
+                            audio_queue.put(
+                                samples,
+                                timeout=self.config.synthesis_timeout_seconds,
+                            )
+                            continue
+                        if response.get("type") == "complete":
+                            if not response.get("success"):
+                                raise RuntimeError(
+                                    str(response.get("error", "Kokoro synthesis failed."))
+                                )
+                            if not first_chunk_available.is_set():
+                                raise RuntimeError("Kokoro returned no audio chunks.")
+                            return
+                finally:
+                    timer.cancel()
+        finally:
+            with self._state_lock:
+                if self._cancel_event is cancel_event:
+                    self._synthesizing = False
 
     def _synthesize_audio(
         self,
@@ -447,8 +629,13 @@ class KokoroTTSService:
             event = self._cancel_event
             worker = self._worker if self._synthesizing else None
             synthesizing = self._synthesizing
+            stream = self._output_stream
+            playback_state = self._playback_state
             if event is not None:
                 event.set()
+        if playback_state is not None:
+            self._clear_audio_queue(playback_state.audio_queue)
+            playback_state.playback_finished.set()
         if synthesizing and worker is not None and worker.poll() is None:
             worker.terminate()
             try:
@@ -459,18 +646,32 @@ class KokoroTTSService:
             with self._state_lock:
                 if self._worker is worker:
                     self._worker = None
-        try:
-            import sounddevice as sd
-        except ImportError:
-            logger.debug("sounddevice unavailable while stopping speech playback.")
-        else:
+        if stream is None:
             try:
-                sd.stop()
-            except sd.PortAudioError as exc:
-                logger.debug("No active audio stream to stop: %s", exc)
+                import sounddevice as sd
+            except ImportError:
+                logger.debug("sounddevice unavailable while stopping speech playback.")
+            else:
+                try:
+                    sd.stop()
+                except sd.PortAudioError as exc:
+                    logger.debug("No active audio stream to stop: %s", exc)
 
     def close(self) -> None:
         self.stop_speaking()
+        with self._stream_lifecycle_lock:
+            with self._state_lock:
+                stream = self._output_stream
+                self._output_stream = None
+            if stream is not None:
+                try:
+                    stream.abort()
+                except Exception as exc:
+                    logger.debug("Could not abort Kokoro output stream: %s", exc)
+                try:
+                    stream.close()
+                except Exception as exc:
+                    logger.debug("Could not close Kokoro output stream: %s", exc)
         with self._worker_lock:
             worker = self._worker
             self._worker = None
