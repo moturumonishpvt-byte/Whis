@@ -14,7 +14,7 @@ import time
 import wave
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Callable, Optional
+from typing import Callable, Optional, Protocol
 
 from app.audio.speech_to_text import SpeechResult
 from app.audio.voice_config import VoiceConfig
@@ -544,6 +544,10 @@ class WhisperCppBackend:
                     )
 
 
+class _StoppableInputStream(Protocol):
+    def stop(self, ignore_errors: bool = True) -> None: ...
+
+
 class _LiveTranscriptionSession:
     """Capture one utterance and replace rolling hypotheses with newer text."""
 
@@ -565,6 +569,9 @@ class _LiveTranscriptionSession:
         self._audio_event = threading.Event()
         self._audio_lock = threading.Lock()
         self._audio_chunks: list[bytes] = []
+        self._stream_lock = threading.Lock()
+        self._input_stream: Optional[_StoppableInputStream] = None
+        self._stream_stop_thread: Optional[threading.Thread] = None
         self._thread = threading.Thread(
             target=self._run,
             name="whis-live-transcription",
@@ -583,6 +590,26 @@ class _LiveTranscriptionSession:
     def stop(self) -> None:
         self._stop_event.set()
         self._audio_event.set()
+        with self._stream_lock:
+            stream = self._input_stream
+            if stream is None or self._stream_stop_thread is not None:
+                return
+            self._stream_stop_thread = threading.Thread(
+                target=self._stop_input_stream,
+                args=(stream,),
+                name="whis-microphone-stop",
+                daemon=False,
+            )
+            self._stream_stop_thread.start()
+
+    @staticmethod
+    def _stop_input_stream(stream: _StoppableInputStream) -> None:
+        import sounddevice as sd
+
+        try:
+            stream.stop(ignore_errors=True)
+        except (sd.PortAudioError, OSError) as exc:
+            logger.warning("Could not stop the microphone stream cleanly: %s", exc)
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -686,40 +713,47 @@ class _LiveTranscriptionSession:
                     blocksize=1024,
                     callback=self._capture_callback,
                 ) as stream:
-                    self.on_started()
-                    while not self._stop_event.is_set() and not self._cancel_event.is_set():
-                        if not stream.active:
-                            raise RuntimeError("The microphone input stream stopped unexpectedly.")
-                        self._audio_event.wait(timeout=0.1)
-                        self._audio_event.clear()
-                        if self._stop_event.is_set() or self._cancel_event.is_set():
-                            break
-                        now = time.monotonic()
-                        if now - last_decode_at < _LIVE_DECODE_INTERVAL_SECONDS:
-                            continue
-                        last_decode_at = now
-                        audio = self._snapshot_audio()
-                        duration = len(audio) / (_SAMPLE_RATE * 2)
-                        if duration < _LIVE_MIN_AUDIO_SECONDS or not self._has_recent_speech(audio):
-                            continue
-                        partial = self._transcribe_audio(audio)
-                        if self._cancel_event.is_set():
-                            break
-                        if partial.success and partial.text and partial.text != last_partial:
-                            words = partial.text.split()
-                            stable_words = 0
-                            while (
-                                stable_words < len(words)
-                                and stable_words < len(previous_words)
-                                and words[stable_words] == previous_words[stable_words]
-                            ):
-                                stable_words += 1
-                            provisional = words[stable_words:]
-                            stable = words[:stable_words]
-                            display_text = " ".join((*stable, *provisional))
-                            self.on_partial(display_text)
-                            previous_words = words
-                            last_partial = partial.text
+                    with self._stream_lock:
+                        self._input_stream = stream
+                    try:
+                        self.on_started()
+                        while not self._stop_event.is_set() and not self._cancel_event.is_set():
+                            if not stream.active:
+                                raise RuntimeError("The microphone input stream stopped unexpectedly.")
+                            self._audio_event.wait(timeout=0.1)
+                            self._audio_event.clear()
+                            if self._stop_event.is_set() or self._cancel_event.is_set():
+                                break
+                            now = time.monotonic()
+                            if now - last_decode_at < _LIVE_DECODE_INTERVAL_SECONDS:
+                                continue
+                            last_decode_at = now
+                            audio = self._snapshot_audio()
+                            duration = len(audio) / (_SAMPLE_RATE * 2)
+                            if duration < _LIVE_MIN_AUDIO_SECONDS or not self._has_recent_speech(audio):
+                                continue
+                            partial = self._transcribe_audio(audio)
+                            if self._cancel_event.is_set():
+                                break
+                            if partial.success and partial.text and partial.text != last_partial:
+                                words = partial.text.split()
+                                stable_words = 0
+                                while (
+                                    stable_words < len(words)
+                                    and stable_words < len(previous_words)
+                                    and words[stable_words] == previous_words[stable_words]
+                                ):
+                                    stable_words += 1
+                                provisional = words[stable_words:]
+                                stable = words[:stable_words]
+                                display_text = " ".join((*stable, *provisional))
+                                self.on_partial(display_text)
+                                previous_words = words
+                                last_partial = partial.text
+                    finally:
+                        with self._stream_lock:
+                            if self._input_stream is stream:
+                                self._input_stream = None
 
             if self._cancel_event.is_set():
                 result = SpeechResult(
@@ -753,6 +787,9 @@ class _LiveTranscriptionSession:
                 error="Could not access the configured microphone or finish recording.",
             )
         finally:
+            stop_thread = self._stream_stop_thread
+            if stop_thread is not None:
+                stop_thread.join()
             try:
                 self.on_complete(result)
             except Exception:

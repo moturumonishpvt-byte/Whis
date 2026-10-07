@@ -52,6 +52,9 @@ class _FakeInputStream:
         if self._thread is not None:
             self._thread.join(timeout=2)
 
+    def stop(self, ignore_errors: bool = True) -> None:
+        self._stop_event.set()
+
 
 class _FakeWorker:
     def __init__(
@@ -395,6 +398,66 @@ class TestWhisperCpp(unittest.TestCase):
         for call in backend.transcribe_file.call_args_list:
             self.assertTrue(call.kwargs["use_persistent_server"])
             self.assertEqual(call.kwargs["cancel_event"].is_set(), False)
+        backend.close()
+
+    def test_stop_during_partial_decode_stops_microphone_before_finalizing(self) -> None:
+        backend = WhisperCppBackend(VoiceConfig())
+        started = threading.Event()
+        decode_started = threading.Event()
+        release_decode = threading.Event()
+        completed = threading.Event()
+        results = []
+        streams: list[_FakeInputStream] = []
+        decode_count = 0
+
+        def transcribe(*_args, **_kwargs):
+            nonlocal decode_count
+            decode_count += 1
+            if decode_count == 1:
+                decode_started.set()
+                self.assertTrue(release_decode.wait(timeout=5))
+                return SpeechResult(
+                    success=True,
+                    text="Give me a longer explanation",
+                    backend="whisper.cpp",
+                )
+            return SpeechResult(
+                success=True,
+                text="Give me a longer explanation of binary search.",
+                backend="whisper.cpp",
+            )
+
+        backend.transcribe_file = MagicMock(side_effect=transcribe)
+
+        def make_stream(**kwargs):
+            stream = _FakeInputStream(**kwargs)
+            streams.append(stream)
+            return stream
+
+        with patch("sounddevice.InputStream", side_effect=make_stream):
+            backend.start_live_session(
+                on_partial=lambda _text: None,
+                on_complete=lambda result: (results.append(result), completed.set()),
+                on_started=started.set,
+            )
+            self.assertTrue(started.wait(timeout=2))
+            self.assertTrue(decode_started.wait(timeout=5))
+            backend.stop_live_session()
+            self.assertTrue(streams[0]._stop_event.wait(timeout=2))
+            if streams[0]._thread is not None:
+                streams[0]._thread.join(timeout=2)
+            stopped_audio_duration = len(
+                backend._live_session._snapshot_audio()
+            ) / 32000
+            release_decode.set()
+            self.assertTrue(completed.wait(timeout=5))
+
+        self.assertTrue(results[0].success)
+        self.assertAlmostEqual(
+            backend.transcribe_file.call_args_list[-1].kwargs["duration_seconds"],
+            stopped_audio_duration,
+            delta=0.1,
+        )
         backend.close()
 
     def test_live_microphone_failure_completes_with_error(self) -> None:
