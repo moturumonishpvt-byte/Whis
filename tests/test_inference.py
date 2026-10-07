@@ -328,6 +328,18 @@ class TestInferenceEngine(unittest.TestCase):
 
         self.assertEqual(response.text, "Hello! Ready to assist.")
 
+    def test_inline_reasoning_and_alternative_commentary_are_removed(self) -> None:
+        self.runtime.mock_output = (
+            "Let's think about this. The answer is 4. Or simpler, I can say 4."
+        )
+
+        response = self.engine.generate(
+            "What is 2+2?",
+            model_id="lfm2.5-thinking-1.2b",
+        )
+
+        self.assertEqual(response.text, "4")
+
     def test_duplicate_boxed_arithmetic_answer_is_collapsed(self) -> None:
         self.runtime.mock_output = "The answer to 2+2 is 4.\n\n\\boxed{4}"
 

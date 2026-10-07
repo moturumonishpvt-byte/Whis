@@ -1,4 +1,4 @@
-"""Kokoro-backed speech synthesis with a reusable isolated worker process."""
+"""Kokoro speech synthesis and the shared isolated-worker playback pipeline."""
 
 from __future__ import annotations
 
@@ -41,7 +41,9 @@ def normalize_speech_text(text: str) -> str:
 
 
 class KokoroTTSService:
-    """Own and reuse a Kokoro worker, serializing output and supporting stop."""
+    """Own and reuse a speech worker, serializing output and supporting stop."""
+
+    backend_name = "kokoro"
 
     def __init__(self, config: Optional[VoiceConfig] = None) -> None:
         self.config = config or VoiceConfig.load()
@@ -58,6 +60,47 @@ class KokoroTTSService:
         self._timing_observer: Optional[Callable[[str, float], None]] = None
 
     @property
+    def sample_rate(self) -> int:
+        return self.config.kokoro_sample_rate
+
+    def _worker_command(self) -> list[str]:
+        python = self.config.resolve_path(self.config.kokoro_python_executable_path)
+        if not python.is_file():
+            raise FileNotFoundError(f"Kokoro Python executable not found: {python}")
+        worker_script = Path(__file__).with_name("kokoro_worker.py")
+        return [str(python), str(worker_script)]
+
+    def _warmup_request(self) -> dict[str, object]:
+        return {
+            "warmup": True,
+            "language": self.config.kokoro_language,
+            "voice": self.config.kokoro_voice,
+        }
+
+    def _synthesis_request(
+        self,
+        text: str,
+        rate: int,
+        volume: int,
+        *,
+        stream: bool,
+        output_path: Optional[Path] = None,
+    ) -> dict[str, object]:
+        request: dict[str, object] = {
+            "text": normalize_speech_text(text),
+            "voice": self.config.kokoro_voice,
+            "language": self.config.kokoro_language,
+            "sample_rate": self.sample_rate,
+            "rate": max(-10, min(10, rate)),
+            "volume": max(0, min(100, volume)),
+        }
+        if stream:
+            request["stream"] = True
+        elif output_path is not None:
+            request["output_path"] = str(output_path)
+        return request
+
+    @property
     def is_speaking(self) -> bool:
         with self._state_lock:
             return self._speaking
@@ -65,12 +108,8 @@ class KokoroTTSService:
     def _start_worker(self) -> subprocess.Popen[str]:
         if self._worker is not None and self._worker.poll() is None:
             return self._worker
-        python = self.config.resolve_path(self.config.kokoro_python_executable_path)
-        if not python.is_file():
-            raise FileNotFoundError(f"Kokoro Python executable not found: {python}")
-        worker_script = Path(__file__).with_name("kokoro_worker.py")
         self._worker = subprocess.Popen(
-            [str(python), str(worker_script)],
+            self._worker_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -81,7 +120,7 @@ class KokoroTTSService:
         return self._worker
 
     def warm_up(self) -> bool:
-        """Load the Kokoro pipeline before the first response needs speech."""
+        """Load and warm the configured speech pipeline before first use."""
         if not self.config.tts_enabled:
             return False
         with self._state_lock:
@@ -92,12 +131,8 @@ class KokoroTTSService:
             with self._worker_lock:
                 worker = self._start_worker()
                 if worker.stdin is None or worker.stdout is None:
-                    raise RuntimeError("Kokoro worker pipes are unavailable.")
-                worker.stdin.write(json.dumps({
-                    "warmup": True,
-                    "language": self.config.kokoro_language,
-                    "voice": self.config.kokoro_voice,
-                }) + "\n")
+                    raise RuntimeError(f"{self.backend_name} worker pipes are unavailable.")
+                worker.stdin.write(json.dumps(self._warmup_request()) + "\n")
                 worker.stdin.flush()
                 timer = threading.Timer(
                     self.config.synthesis_timeout_seconds,
@@ -123,11 +158,14 @@ class KokoroTTSService:
                 if cancel_event.is_set():
                     return False
                 if not response_line or not isinstance(response, dict) or not response.get("success"):
-                    raise RuntimeError("Kokoro pipeline warm-up failed.")
+                    error = response.get("error") if isinstance(response, dict) else None
+                    raise RuntimeError(
+                        str(error or f"{self.backend_name.capitalize()} pipeline warm-up failed.")
+                    )
             self._ensure_output_stream()
             return True
         except Exception as exc:
-            logger.warning("Kokoro warm-up failed: %s", exc)
+            logger.warning("%s warm-up failed: %s", self.backend_name.capitalize(), exc)
             return False
         finally:
             with self._state_lock:
@@ -146,7 +184,7 @@ class KokoroTTSService:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Another speech request is already active.",
             )
         try:
@@ -165,18 +203,18 @@ class KokoroTTSService:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Voice output is disabled in voice configuration.",
             )
         if not text or not text.strip():
             return SpeechSynthesisResult(
-                success=False, text=text, backend="kokoro", error="Text cannot be empty."
+                success=False, text=text, backend=self.backend_name, error="Text cannot be empty."
             )
         if len(text) > _MAX_SPEECH_CHARS:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error=f"Text exceeds {_MAX_SPEECH_CHARS} characters.",
             )
 
@@ -197,7 +235,7 @@ class KokoroTTSService:
                 return SpeechSynthesisResult(
                     success=False,
                     text=text,
-                    backend="kokoro",
+                    backend=self.backend_name,
                     error="Speech was cancelled.",
                 )
             self._play_audio(audio_path, cancel_event)
@@ -205,21 +243,21 @@ class KokoroTTSService:
                 return SpeechSynthesisResult(
                     success=False,
                     text=text,
-                    backend="kokoro",
+                    backend=self.backend_name,
                     error="Speech was cancelled.",
                 )
             return SpeechSynthesisResult(
                 success=True,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 output_path=str(audio_path) if output_path is not None else None,
             )
         except Exception as exc:
-            logger.warning("Kokoro speech failed: %s", exc)
+            logger.warning("%s speech failed: %s", self.backend_name.capitalize(), exc)
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 output_path=str(audio_path) if output_path is not None else None,
                 error=str(exc),
             )
@@ -230,13 +268,13 @@ class KokoroTTSService:
                 self._cancel_event = None
 
     def speak_sentences(self, sentences: tuple[str, ...]) -> SpeechSynthesisResult:
-        """Stream ordered Kokoro chunks through one continuous speaker stream."""
+        """Stream ordered speech chunks through one continuous speaker stream."""
         text = " ".join(sentences)
         if not self._speech_lock.acquire(blocking=False):
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Another speech request is already active.",
             )
         if not self.config.tts_enabled:
@@ -244,7 +282,7 @@ class KokoroTTSService:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Voice output is disabled in voice configuration.",
             )
         if not sentences or any(not sentence.strip() for sentence in sentences):
@@ -252,7 +290,7 @@ class KokoroTTSService:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Speech sentences cannot be empty.",
             )
 
@@ -273,14 +311,14 @@ class KokoroTTSService:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Voice output is disabled in voice configuration.",
             )
         if not sentences or any(not sentence.strip() for sentence in sentences):
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error="Speech sentences cannot be empty.",
             )
 
@@ -318,7 +356,7 @@ class KokoroTTSService:
 
         producer = threading.Thread(
             target=generate_audio,
-            name="whis-kokoro-audio-stream",
+            name=f"whis-{self.backend_name}-audio-stream",
             daemon=False,
         )
         try:
@@ -333,7 +371,9 @@ class KokoroTTSService:
                 if cancel_event.is_set():
                     break
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("Kokoro speaker playback timed out.")
+                    raise TimeoutError(
+                        f"{self.backend_name.capitalize()} speaker playback timed out."
+                    )
             producer.join()
             if playback_state.first_playback_time:
                 self._record_timing(
@@ -345,20 +385,20 @@ class KokoroTTSService:
                 return SpeechSynthesisResult(
                     success=False,
                     text=text,
-                    backend="kokoro",
+                    backend=self.backend_name,
                     error=error,
                 )
             if errors:
                 raise errors[0]
-            return SpeechSynthesisResult(success=True, text=text, backend="kokoro")
+            return SpeechSynthesisResult(success=True, text=text, backend=self.backend_name)
         except Exception as exc:
             cancel_event.set()
             self.stop_speaking()
-            logger.warning("Kokoro sentence playback failed: %s", exc)
+            logger.warning("%s sentence playback failed: %s", self.backend_name.capitalize(), exc)
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.backend_name,
                 error=str(exc),
             )
         finally:
@@ -380,7 +420,7 @@ class KokoroTTSService:
             import sounddevice as sd
 
             stream = sd.OutputStream(
-                samplerate=self.config.kokoro_sample_rate,
+                samplerate=self.sample_rate,
                 channels=1,
                 dtype="float32",
                 device=self.config.audio_output_device,
@@ -439,7 +479,7 @@ class KokoroTTSService:
 
     def _record_timing(self, event: str, timestamp: Optional[float] = None) -> None:
         measured_at = time.monotonic() if timestamp is None else timestamp
-        logger.debug("Kokoro timing %s at %.6f", event, measured_at)
+        logger.debug("%s timing %s at %.6f", self.backend_name.capitalize(), event, measured_at)
         if self._timing_observer is not None:
             self._timing_observer(event, measured_at)
 
@@ -470,19 +510,13 @@ class KokoroTTSService:
             with self._worker_lock:
                 worker = self._start_worker()
                 if worker.stdin is None or worker.stdout is None:
-                    raise RuntimeError("Kokoro worker pipes are unavailable.")
+                    raise RuntimeError(f"{self.backend_name} worker pipes are unavailable.")
                 if not generation_started.is_set():
                     generation_started.set()
                     self._record_timing("generation_started")
-                worker.stdin.write(json.dumps({
-                    "stream": True,
-                    "text": normalize_speech_text(text),
-                    "voice": self.config.kokoro_voice,
-                    "language": self.config.kokoro_language,
-                    "sample_rate": self.config.kokoro_sample_rate,
-                    "rate": max(-10, min(10, rate)),
-                    "volume": max(0, min(100, volume)),
-                }) + "\n")
+                worker.stdin.write(json.dumps(self._synthesis_request(
+                    text, rate, volume, stream=True
+                )) + "\n")
                 worker.stdin.flush()
                 timer = threading.Timer(
                     self.config.synthesis_timeout_seconds,
@@ -494,7 +528,11 @@ class KokoroTTSService:
                     while True:
                         response_line = worker.stdout.readline()
                         if not response_line:
-                            raise RuntimeError("Kokoro worker exited without a response.")
+                            if cancel_event.is_set():
+                                raise RuntimeError("Speech was cancelled.")
+                            raise RuntimeError(
+                                f"{self.backend_name.capitalize()} worker exited without a response."
+                            )
                         try:
                             response = json.loads(response_line)
                         except json.JSONDecodeError:
@@ -502,6 +540,8 @@ class KokoroTTSService:
                             continue
                         if not isinstance(response, dict):
                             continue
+                        if response.get("type") == "startup_error":
+                            raise RuntimeError(str(response.get("error", "Speech worker failed to start.")))
                         if response.get("type") == "audio_chunk":
                             import numpy as np
 
@@ -523,11 +563,16 @@ class KokoroTTSService:
                             continue
                         if response.get("type") == "complete":
                             if not response.get("success"):
-                                raise RuntimeError(
-                                    str(response.get("error", "Kokoro synthesis failed."))
-                                )
+                                raise RuntimeError(str(
+                                    response.get(
+                                        "error",
+                                        f"{self.backend_name.capitalize()} synthesis failed.",
+                                    )
+                                ))
                             if not first_chunk_available.is_set():
-                                raise RuntimeError("Kokoro returned no audio chunks.")
+                                raise RuntimeError(
+                                    f"{self.backend_name.capitalize()} returned no audio chunks."
+                                )
                             return
                 finally:
                     timer.cancel()
@@ -553,16 +598,10 @@ class KokoroTTSService:
             with self._worker_lock:
                 worker = self._start_worker()
                 if worker.stdin is None or worker.stdout is None:
-                    raise RuntimeError("Kokoro worker pipes are unavailable.")
-                worker.stdin.write(json.dumps({
-                    "text": normalize_speech_text(text),
-                    "voice": self.config.kokoro_voice,
-                    "language": self.config.kokoro_language,
-                    "sample_rate": self.config.kokoro_sample_rate,
-                    "rate": max(-10, min(10, rate)),
-                    "volume": max(0, min(100, volume)),
-                    "output_path": str(audio_path),
-                }) + "\n")
+                    raise RuntimeError(f"{self.backend_name} worker pipes are unavailable.")
+                worker.stdin.write(json.dumps(self._synthesis_request(
+                    text, rate, volume, stream=False, output_path=audio_path
+                )) + "\n")
                 worker.stdin.flush()
                 timer = threading.Timer(
                     self.config.synthesis_timeout_seconds,
@@ -589,11 +628,17 @@ class KokoroTTSService:
                 if cancel_event.is_set():
                     raise RuntimeError("Speech was cancelled.")
                 if response is None:
-                    raise RuntimeError("Kokoro worker exited without a response.")
+                    raise RuntimeError(
+                        f"{self.backend_name.capitalize()} worker exited without a response."
+                    )
                 if not response.get("success"):
-                    raise RuntimeError(str(response.get("error", "Kokoro synthesis failed.")))
+                    raise RuntimeError(str(response.get(
+                        "error", f"{self.backend_name.capitalize()} synthesis failed."
+                    )))
             if not audio_path.is_file() or audio_path.stat().st_size == 0:
-                raise RuntimeError("Kokoro did not create a WAV file.")
+                raise RuntimeError(
+                    f"{self.backend_name.capitalize()} did not create a WAV file."
+                )
         finally:
             with self._state_lock:
                 if self._cancel_event is cancel_event:
@@ -610,7 +655,9 @@ class KokoroTTSService:
 
         with wave.open(str(path), "rb") as wav_file:
             if wav_file.getsampwidth() != 2:
-                raise RuntimeError("Kokoro WAV output is not 16-bit PCM.")
+                raise RuntimeError(
+                    f"{self.backend_name.capitalize()} WAV output is not 16-bit PCM."
+                )
             channels = wav_file.getnchannels()
             sample_rate = wav_file.getframerate()
             audio = np.frombuffer(wav_file.readframes(wav_file.getnframes()), dtype="<i2")
@@ -668,11 +715,11 @@ class KokoroTTSService:
                 try:
                     stream.abort()
                 except Exception as exc:
-                    logger.debug("Could not abort Kokoro output stream: %s", exc)
+                    logger.debug("Could not abort %s output stream: %s", self.backend_name, exc)
                 try:
                     stream.close()
                 except Exception as exc:
-                    logger.debug("Could not close Kokoro output stream: %s", exc)
+                    logger.debug("Could not close %s output stream: %s", self.backend_name, exc)
         with self._worker_lock:
             worker = self._worker
             self._worker = None

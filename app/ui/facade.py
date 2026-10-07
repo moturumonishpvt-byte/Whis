@@ -179,7 +179,7 @@ class WHISApplication:
             return SpeechSynthesisResult(
                 success=False,
                 text=text,
-                backend="kokoro",
+                backend=self.audio_manager.tts_backend,
                 error="No final response is available for speech.",
             )
         return self.audio_manager.speak(cleaned_text)
@@ -197,7 +197,7 @@ class WHISApplication:
             return SpeechSynthesisResult(
                 success=False,
                 text=" ".join(sentences),
-                backend="kokoro",
+                backend=self.audio_manager.tts_backend,
                 error="No final response is available for speech.",
             )
         return self.audio_manager.speak_sentences(cleaned)

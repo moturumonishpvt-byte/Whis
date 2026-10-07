@@ -24,6 +24,13 @@ class VoiceConfig:
     )
     whisper_model_path: PathSetting = "models/whisper/ggml-base.en.bin"
     whisper_threads: int = 4
+    tts_provider: str = "piper"
+    piper_python_executable_path: PathSetting = ".tts-venv/Scripts/python.exe"
+    piper_model_path: PathSetting = "models/piper/en_GB-alan-medium.onnx"
+    piper_config_path: PathSetting = "models/piper/en_GB-alan-medium.onnx.json"
+    piper_voice: str = "en_GB-alan-medium"
+    piper_language: str = "en_GB"
+    piper_sample_rate: int = 22050
     kokoro_python_executable_path: PathSetting = ".tts-venv/Scripts/python.exe"
     kokoro_voice: str = "bm_george"
     kokoro_language: str = "b"
@@ -38,12 +45,18 @@ class VoiceConfig:
             raise ValueError("recording_duration_seconds must be positive.")
         if self.kokoro_sample_rate <= 0:
             raise ValueError("kokoro_sample_rate must be positive.")
+        if self.piper_sample_rate <= 0:
+            raise ValueError("piper_sample_rate must be positive.")
         if self.synthesis_timeout_seconds <= 0:
             raise ValueError("synthesis_timeout_seconds must be positive.")
         if self.whisper_threads < 1:
             raise ValueError("whisper_threads must be at least 1.")
         if not self.kokoro_voice.strip() or not self.kokoro_language.strip():
             raise ValueError("Kokoro voice and language must not be empty.")
+        if self.tts_provider not in {"piper", "kokoro"}:
+            raise ValueError("tts_provider must be either 'piper' or 'kokoro'.")
+        if not self.piper_voice.strip() or not self.piper_language.strip():
+            raise ValueError("Piper voice and language must not be empty.")
         if not isinstance(self.voice_enabled, bool) or not isinstance(self.tts_enabled, bool):
             raise ValueError("voice_enabled and tts_enabled must be booleans.")
 

@@ -3,6 +3,13 @@ recording_duration_seconds: 5.0
 whisper_executable_path: runtime/whisper/whisper.cpp-1.9.4/build/bin/Release/whisper-cli.exe
 whisper_model_path: models/whisper/ggml-base.en.bin
 whisper_threads: 4
+tts_provider: piper
+piper_python_executable_path: .tts-venv/Scripts/python.exe
+piper_model_path: models/piper/en_GB-alan-medium.onnx
+piper_config_path: models/piper/en_GB-alan-medium.onnx.json
+piper_voice: en_GB-alan-medium
+piper_language: en_GB
+piper_sample_rate: 22050
 kokoro_python_executable_path: .tts-venv/Scripts/python.exe
 kokoro_voice: bm_george
 kokoro_language: b

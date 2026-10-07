@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.audio.kokoro_tts import KokoroTTSService, normalize_speech_text
+from app.audio.piper_tts import PiperTTSService
 from app.audio.voice_config import VoiceConfig
 from app.audio.whisper_cpp import WhisperCppBackend, parse_whisper_transcript
 
@@ -154,6 +155,10 @@ class TestVoiceConfig(unittest.TestCase):
         self.assertEqual(config.kokoro_voice, "bm_george")
         self.assertEqual(config.kokoro_language, "b")
         self.assertEqual(config.kokoro_sample_rate, 24000)
+        self.assertEqual(config.tts_provider, "piper")
+        self.assertEqual(config.piper_voice, "en_GB-alan-medium")
+        self.assertEqual(config.piper_language, "en_GB")
+        self.assertEqual(config.piper_sample_rate, 22050)
 
     def test_loads_voice_configuration_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -508,3 +513,104 @@ class TestKokoroTTS(unittest.TestCase):
 
         self.assertFalse(result.success)
         self.assertIn("disabled", result.error)
+
+
+class TestPiperTTS(unittest.TestCase):
+    def test_configured_audio_manager_uses_piper_without_fallback(self) -> None:
+        from app.audio.audio_manager import AudioManager
+
+        manager = AudioManager()
+
+        self.assertEqual(manager.tts_backend, "piper")
+        self.assertIsInstance(manager._tts, PiperTTSService)
+
+    def test_piper_uses_shared_stream_and_reuses_its_worker(self) -> None:
+        worker = _FakeWorker([{"success": True}, {"success": True}])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            python_path = root / "python.exe"
+            model_path = root / "voice.onnx"
+            config_path = root / "voice.onnx.json"
+            for path in (python_path, model_path, config_path):
+                path.touch()
+            service = PiperTTSService(VoiceConfig(
+                piper_python_executable_path=python_path,
+                piper_model_path=model_path,
+                piper_config_path=config_path,
+            ))
+            self.addCleanup(service.close)
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker) as popen, patch(
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(**kwargs),
+            ) as output_stream:
+                first = service.speak("Hello WHIS.")
+                second = service.speak("Ready.")
+
+        self.assertTrue(first.success)
+        self.assertTrue(second.success)
+        self.assertEqual(first.backend, "piper")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(output_stream.call_count, 1)
+        self.assertEqual(worker.requests[0]["text"], "Hello Whiss.")
+        self.assertTrue(worker.requests[0]["stream"])
+        self.assertEqual(
+            output_stream.call_args.kwargs["samplerate"],
+            22050,
+        )
+
+    def test_missing_piper_assets_fail_without_kokoro_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            python_path = Path(temp_dir) / "python.exe"
+            python_path.touch()
+            service = PiperTTSService(VoiceConfig(
+                piper_python_executable_path=python_path,
+                piper_model_path=Path(temp_dir) / "missing.onnx",
+                piper_config_path=Path(temp_dir) / "missing.onnx.json",
+            ))
+            with patch("app.audio.kokoro_tts.subprocess.Popen") as popen:
+                result = service.speak("Hi.")
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.backend, "piper")
+        self.assertIn("Piper voice model not found", result.error)
+        popen.assert_not_called()
+
+    def test_piper_cancellation_stops_shared_playback_pipeline(self) -> None:
+        worker = _FakeWorker([{"success": True}], block_stream_completion=True)
+        playback_started = threading.Event()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            python_path = root / "python.exe"
+            model_path = root / "voice.onnx"
+            config_path = root / "voice.onnx.json"
+            for path in (python_path, model_path, config_path):
+                path.touch()
+            service = PiperTTSService(VoiceConfig(
+                piper_python_executable_path=python_path,
+                piper_model_path=model_path,
+                piper_config_path=config_path,
+            ))
+            self.addCleanup(service.close)
+            with patch("app.audio.kokoro_tts.subprocess.Popen", return_value=worker), patch(
+                "sounddevice.OutputStream",
+                side_effect=lambda **kwargs: _FakeOutputStream(
+                    **kwargs,
+                    on_output=lambda _audio: playback_started.set(),
+                ),
+            ):
+                result_box = []
+                thread = threading.Thread(
+                    target=lambda: result_box.append(service.speak_sentences(
+                        ("First sentence.", "Second sentence.")
+                    ))
+                )
+                thread.start()
+                self.assertTrue(playback_started.wait(timeout=3))
+                service.stop_speaking()
+                thread.join(timeout=3)
+
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(result_box[0].success)
+        self.assertEqual(result_box[0].backend, "piper")
+        self.assertIn("cancelled", result_box[0].error.lower())
+        self.assertEqual(len(worker.requests), 1)

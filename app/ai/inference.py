@@ -47,7 +47,8 @@ from app.core.exceptions import WHISError
 logger = logging.getLogger(__name__)
 _THINKING_PREFIX = re.compile(
     r"^\s*(?:\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
-    r"okay, let me (?:think|process|reason)|let me (?:think|process|reason)|"
+    r"okay, let me (?:think|process|reason)|let['’]s (?:think|process|reason)|"
+    r"let me (?:think|process|reason)|"
     r"the user (?:asks|greeted|requested)\b|as whis\b|"
     r"i will (?:acknowledge|respond|answer)\b|"
     r"first,? considering\b|we need to (?:answer|respond)\b)",
@@ -74,13 +75,13 @@ _META_RESPONSE_LINE = re.compile(
     re.IGNORECASE,
 )
 _SELF_REFERENTIAL_COMMENTARY = re.compile(
-    r"(?im)^\s*(?:"
+    r"(?im)(?:^|(?<=[.!?])\s+)\s*(?:"
     r"however,\s+adhering\b|"
     r"\(?\s*(?:though|but)\s+(?:the )?system\s+(?:says|instructs)\b|"
     r"\(?\s*but\s+to\s+strictly\b|"
     r"\*?\(?\s*per\s+(?:the )?system['’]s\s+instruction\b|"
     r"\(?\s*assuming\s+(?:the )?user\b|"
-    r"\(?\s*(?:or\s+simpler|alternatively|another\s+option)\s*:|"
+    r"\(?\s*(?:or\s+simpler|alternatively|another\s+option)\s*[:,]?|"
     r"this\s+(?:adheres|follows|complies)\s+(?:to|with)\b"
     r").*$"
 )
