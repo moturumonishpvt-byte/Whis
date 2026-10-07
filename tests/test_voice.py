@@ -370,6 +370,7 @@ class TestKokoroTTS(unittest.TestCase):
         self.assertEqual(popen.call_count, 1)
         self.assertEqual(output_stream.call_count, 1)
         self.assertEqual(worker.requests[0]["warmup"], True)
+        self.assertEqual(worker.requests[0]["voice"], "bm_george")
         self.assertFalse(service.is_speaking)
 
     def test_streamed_sentence_chunks_preserve_order_on_one_output_stream(self) -> None:

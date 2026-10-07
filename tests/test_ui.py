@@ -183,6 +183,80 @@ class TestDesktopUI(unittest.TestCase):
             self.assertIn("WHIS (local):\nHello! How may I assist you?", rendered)
             self.assertFalse(any("adhering strictly" in text for text in rendered))
 
+    def test_adherence_note_is_removed_from_both_display_and_tts(self) -> None:
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.route.return_value = RouterResponse(
+            text=(
+                '**  \n"Hi! How can I assist you today?"\n\n'
+                "This adheres to being helpful and concise without unnecessary elaboration."
+            ),
+            success=True,
+            decision=RouteDecision("local", RoutingPolicy.AUTO, "test"),
+            elapsed_seconds=0.1,
+        )
+        audio = MagicMock()
+        audio.speak_sentences.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            self.application = app
+            window = self._window()
+
+            window._start_request("Hi", use_agent=False, confirmed=False)
+            self._wait_for_workers(window)
+            window._poll_events()
+            self._wait_for_workers(window)
+
+            expected = '"Hi! How can I assist you today?"'
+            audio.speak_sentences.assert_called_once_with(
+                ('"Hi!', 'How can I assist you today?"')
+            )
+            rendered = [call.args[-1] for call in window.conversation.insert.call_args_list]
+            self.assertIn(f"WHIS (local):\n{expected}", rendered)
+            self.assertFalse(any("This adheres" in text for text in rendered))
+
+    def test_alternative_answer_commentary_never_reaches_tts(self) -> None:
+        router = MagicMock()
+        router.cloud = MagicMock()
+        router.route.return_value = RouterResponse(
+            text=(
+                "**  \nHello! Ready to assist.\n"
+                '(Or simpler: "Hi! How can I help?" but since the user requested a '
+                "direct answer, the minimal response adheres to the brief.)"
+            ),
+            success=True,
+            decision=RouteDecision("local", RoutingPolicy.AUTO, "test"),
+            elapsed_seconds=0.1,
+        )
+        audio = MagicMock()
+        audio.speak_sentences.return_value.success = True
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = WHISApplication(
+                router=router,
+                memory_manager=MagicMock(),
+                audio_manager=audio,
+                settings_store=UISettingsStore(Path(temp_dir) / "ui.yaml"),
+            )
+            app.update_settings(UISettings(tts_enabled=True))
+            self.application = app
+            window = self._window()
+
+            window._start_request("Hi", use_agent=False, confirmed=False)
+            self._wait_for_workers(window)
+            window._poll_events()
+            self._wait_for_workers(window)
+
+            audio.speak_sentences.assert_called_once_with(("Hello!", "Ready to assist."))
+            rendered = [call.args[-1] for call in window.conversation.insert.call_args_list]
+            self.assertIn("WHIS (local):\nHello! Ready to assist.", rendered)
+            self.assertFalse(any("Or simpler" in text for text in rendered))
+
     def test_ui_does_not_start_speech_when_tts_setting_is_off(self) -> None:
         self.application.settings = UISettings(tts_enabled=False)
         self.application.chat.return_value = ChatReply(

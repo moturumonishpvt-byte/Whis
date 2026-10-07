@@ -79,7 +79,9 @@ _SELF_REFERENTIAL_COMMENTARY = re.compile(
     r"\(?\s*(?:though|but)\s+(?:the )?system\s+(?:says|instructs)\b|"
     r"\(?\s*but\s+to\s+strictly\b|"
     r"\*?\(?\s*per\s+(?:the )?system['’]s\s+instruction\b|"
-    r"\(?\s*assuming\s+(?:the )?user\b"
+    r"\(?\s*assuming\s+(?:the )?user\b|"
+    r"\(?\s*(?:or\s+simpler|alternatively|another\s+option)\s*:|"
+    r"this\s+(?:adheres|follows|complies)\s+(?:to|with)\b"
     r").*$"
 )
 

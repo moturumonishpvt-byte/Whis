@@ -96,6 +96,7 @@ class KokoroTTSService:
                 worker.stdin.write(json.dumps({
                     "warmup": True,
                     "language": self.config.kokoro_language,
+                    "voice": self.config.kokoro_voice,
                 }) + "\n")
                 worker.stdin.flush()
                 timer = threading.Timer(

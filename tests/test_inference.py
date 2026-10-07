@@ -307,6 +307,27 @@ class TestInferenceEngine(unittest.TestCase):
 
         self.assertEqual(response.text, "Hello! How can I assist you today?")
 
+    def test_self_referential_adherence_note_after_greeting_is_removed(self) -> None:
+        self.runtime.mock_output = (
+            '**  \n"Hi! How can I assist you today?"\n\n'
+            "This adheres to being helpful and concise without unnecessary elaboration."
+        )
+
+        response = self.engine.generate("Hi", model_id="lfm2.5-thinking-1.2b")
+
+        self.assertEqual(response.text, '"Hi! How can I assist you today?"')
+
+    def test_alternative_answer_commentary_after_greeting_is_removed(self) -> None:
+        self.runtime.mock_output = (
+            "**  \nHello! Ready to assist.\n"
+            '(Or simpler: "Hi! How can I help?" but since the user requested a '
+            "direct answer, the minimal response adheres to the brief.)"
+        )
+
+        response = self.engine.generate("Hi", model_id="lfm2.5-thinking-1.2b")
+
+        self.assertEqual(response.text, "Hello! Ready to assist.")
+
     def test_duplicate_boxed_arithmetic_answer_is_collapsed(self) -> None:
         self.runtime.mock_output = "The answer to 2+2 is 4.\n\n\\boxed{4}"
 

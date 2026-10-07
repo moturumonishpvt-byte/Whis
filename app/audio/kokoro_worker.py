@@ -27,6 +27,10 @@ def main() -> int:
                     language = requested_language
 
                 if request.get("warmup"):
+                    voice = request.get("voice")
+                    if voice:
+                        for _ in pipeline("Hi.", voice=str(voice)):
+                            pass
                     response = {"success": True}
                     protocol_stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
                     protocol_stdout.flush()
