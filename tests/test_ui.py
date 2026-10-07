@@ -509,18 +509,47 @@ class TestDesktopUI(unittest.TestCase):
         memory.delete.assert_called_once_with("memory-id")
 
     def test_voice_button_records_and_fills_chat_input(self) -> None:
-        self.application.listen_once.return_value = SpeechResult(
-            success=True,
-            text="Tell me a joke",
-            backend="whisper.cpp",
-        )
         window = self._window()
+        window.input_var.set("Typed context")
         window.start_voice_input()
-        self._wait_for_workers(window)
+        callbacks = self.application.start_listening.call_args.kwargs
+        callbacks["on_started"]()
+        callbacks["on_partial"]("Give me a longer...")
         window._poll_events()
 
-        self.application.listen_once.assert_called_once_with()
-        self.assertEqual(window.input_var.get(), "Tell me a joke")
+        self.assertEqual(window.input_var.get(), "Give me a longer...")
+        self.assertEqual(window.activity_var.get(), "Listening...")
+        window.start_voice_input()
+        self.application.stop_listening.assert_called_once_with()
+        self.assertEqual(window.activity_var.get(), "Finalizing transcription...")
+        callbacks["on_complete"](SpeechResult(
+            success=True,
+            text="Give me a longer explanation of binary search.",
+            backend="whisper.cpp",
+        ))
+        window._poll_events()
+
+        self.assertEqual(
+            window.input_var.get(),
+            "Give me a longer explanation of binary search.",
+        )
+        self.assertEqual(window.activity_var.get(), "Final transcript with whisper.cpp")
+        self.assertFalse(window._busy)
+        self.application.send.assert_not_called()
+
+    def test_voice_cancel_restores_existing_typed_input(self) -> None:
+        window = self._window()
+        window.input_var.set("Existing typed prompt")
+        window.start_voice_input()
+        callbacks = self.application.start_listening.call_args.kwargs
+        callbacks["on_partial"]("Provisional recognized text")
+        window._poll_events()
+
+        window.cancel_request()
+
+        self.assertEqual(window.input_var.get(), "Existing typed prompt")
+        self.assertFalse(window._busy)
+        self.application.cancel_listening.assert_called_once_with()
 
     def test_voice_transcription_delegates_to_audio_manager(self) -> None:
         audio = MagicMock()

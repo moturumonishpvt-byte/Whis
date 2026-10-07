@@ -22,6 +22,9 @@ class VoiceConfig:
     whisper_executable_path: PathSetting = (
         "runtime/whisper/whisper.cpp-1.9.4/build/bin/Release/whisper-cli.exe"
     )
+    whisper_server_executable_path: PathSetting = (
+        "runtime/whisper/whisper.cpp-1.9.4/build/bin/Release/whisper-server.exe"
+    )
     whisper_model_path: PathSetting = "models/whisper/ggml-base.en.bin"
     whisper_threads: int = 4
     tts_provider: str = "piper"

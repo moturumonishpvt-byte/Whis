@@ -171,6 +171,31 @@ class WHISApplication:
             raise RuntimeError("Voice input is disabled in WHIS settings.")
         return self.audio_manager.listen_once()
 
+    def warm_up_stt(self) -> bool:
+        if not self.settings.voice_enabled:
+            return False
+        return self.audio_manager.warm_up_stt()
+
+    def start_listening(
+        self,
+        on_partial: Callable[[str], None],
+        on_complete: Callable[[SpeechResult], None],
+        on_started: Callable[[], None],
+    ) -> None:
+        if not self.settings.voice_enabled:
+            raise RuntimeError("Voice input is disabled in WHIS settings.")
+        self.audio_manager.start_listening(
+            on_partial=on_partial,
+            on_complete=on_complete,
+            on_started=on_started,
+        )
+
+    def stop_listening(self) -> None:
+        self.audio_manager.stop_listening()
+
+    def cancel_listening(self, wait: bool = False) -> None:
+        self.audio_manager.cancel_listening(wait=wait)
+
     def speak(self, text: str) -> SpeechSynthesisResult:
         if not self.settings.tts_enabled:
             raise RuntimeError("Voice output is disabled in WHIS settings.")

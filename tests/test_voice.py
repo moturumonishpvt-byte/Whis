@@ -11,12 +11,46 @@ import time
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from app.audio.kokoro_tts import KokoroTTSService, normalize_speech_text
 from app.audio.piper_tts import PiperTTSService
+from app.audio.speech_to_text import SpeechResult
 from app.audio.voice_config import VoiceConfig
-from app.audio.whisper_cpp import WhisperCppBackend, parse_whisper_transcript
+from app.audio.whisper_cpp import (
+    WhisperCppBackend,
+    _LiveTranscriptionSession,
+    parse_whisper_transcript,
+)
+
+
+class _FakeInputStream:
+    def __init__(self, *, callback, **_kwargs) -> None:
+        self.callback = callback
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def active(self) -> bool:
+        return not self._stop_event.is_set()
+
+    def __enter__(self):
+        import numpy as np
+
+        def capture() -> None:
+            samples = np.full((1024, 1), 1500, dtype=np.int16)
+            while not self._stop_event.is_set():
+                self.callback(samples, len(samples), None, None)
+                self._stop_event.wait(1024 / 16000)
+
+        self._thread = threading.Thread(target=capture, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc_info) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
 
 
 class _FakeWorker:
@@ -254,6 +288,41 @@ class TestWhisperCpp(unittest.TestCase):
         self.assertEqual(result.backend, "whisper.cpp")
         self.assertFalse(Path(run_mock.call_args.args[0][run_mock.call_args.args[0].index("-of") + 1] + ".txt").exists())
 
+    def test_persistent_server_cancel_reports_cancellation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            executable = root / "whisper-server.exe"
+            model = root / "model.bin"
+            audio = root / "audio.wav"
+            executable.touch()
+            model.touch()
+            audio.write_bytes(b"test")
+            cancel_event = threading.Event()
+            backend = WhisperCppBackend(
+                VoiceConfig(
+                    whisper_server_executable_path=executable,
+                    whisper_model_path=model,
+                )
+            )
+
+            def cancel_request(*_args, **_kwargs):
+                cancel_event.set()
+                return ""
+
+            with patch.object(
+                backend,
+                "_transcribe_with_server",
+                side_effect=cancel_request,
+            ):
+                result = backend.transcribe_file(
+                    str(audio),
+                    cancel_event=cancel_event,
+                    use_persistent_server=True,
+                )
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error, "Speech transcription was canceled.")
+
     def test_microphone_capture_uses_16khz_mono_and_cleans_wav(self) -> None:
         import numpy as np
 
@@ -285,6 +354,153 @@ class TestWhisperCpp(unittest.TestCase):
         recorded_path = Path(backend.transcribe_file.call_args.args[0])
         self.assertFalse(recorded_path.exists())
         self.assertEqual(backend.transcribe_file.call_args.kwargs["duration_seconds"], 0.1)
+
+    def test_live_capture_updates_partials_then_replaces_with_final(self) -> None:
+        backend = WhisperCppBackend(VoiceConfig())
+        partial_ready = threading.Event()
+        started = threading.Event()
+        completed = threading.Event()
+        partials: list[str] = []
+        results = []
+        backend.transcribe_file = MagicMock(side_effect=[
+            SpeechResult(
+                success=True,
+                text="Give me a longer explanation",
+                backend="whisper.cpp",
+            ),
+            SpeechResult(
+                success=True,
+                text="Give me a longer explanation of binary search.",
+                backend="whisper.cpp",
+            ),
+        ])
+
+        with patch("sounddevice.InputStream", _FakeInputStream):
+            backend.start_live_session(
+                on_partial=lambda text: (partials.append(text), partial_ready.set()),
+                on_complete=lambda result: (results.append(result), completed.set()),
+                on_started=started.set,
+            )
+            self.assertTrue(started.wait(timeout=2))
+            self.assertTrue(partial_ready.wait(timeout=5))
+            backend.stop_live_session()
+            self.assertTrue(completed.wait(timeout=5))
+
+        self.assertEqual(partials, ["Give me a longer explanation"])
+        self.assertEqual(
+            results[0].text,
+            "Give me a longer explanation of binary search.",
+        )
+        self.assertEqual(backend.transcribe_file.call_count, 2)
+        for call in backend.transcribe_file.call_args_list:
+            self.assertTrue(call.kwargs["use_persistent_server"])
+            self.assertEqual(call.kwargs["cancel_event"].is_set(), False)
+        backend.close()
+
+    def test_live_microphone_failure_completes_with_error(self) -> None:
+        backend = WhisperCppBackend(VoiceConfig())
+        completed = threading.Event()
+        results = []
+        with patch(
+            "sounddevice.query_devices",
+            side_effect=OSError("microphone disconnected"),
+        ):
+            backend.start_live_session(
+                on_partial=lambda _text: self.fail("No partial expected."),
+                on_complete=lambda result: (results.append(result), completed.set()),
+                on_started=lambda: self.fail("Capture must not start."),
+            )
+            self.assertTrue(completed.wait(timeout=3))
+
+        self.assertFalse(results[0].success)
+        self.assertIn("microphone", results[0].error.lower())
+        backend.close()
+
+    def test_live_cancel_stops_capture_and_suppresses_partial_audio(self) -> None:
+        backend = WhisperCppBackend(VoiceConfig())
+        started = threading.Event()
+        completed = threading.Event()
+        results = []
+        backend.transcribe_file = MagicMock(
+            side_effect=AssertionError("Canceled input must not be decoded.")
+        )
+        with patch("sounddevice.InputStream", _FakeInputStream):
+            backend.start_live_session(
+                on_partial=lambda _text: self.fail("Canceled input must not emit partials."),
+                on_complete=lambda result: (results.append(result), completed.set()),
+                on_started=started.set,
+            )
+            self.assertTrue(started.wait(timeout=2))
+            backend.cancel_live_session(wait=True)
+
+        self.assertTrue(completed.is_set())
+        self.assertFalse(results[0].success)
+        self.assertIn("canceled", results[0].error.lower())
+        backend.transcribe_file.assert_not_called()
+        self.assertFalse(backend._live_session.is_running)
+        backend.close()
+
+    def test_live_vad_ignores_silence_and_keeps_speech(self) -> None:
+        import numpy as np
+
+        silence = np.zeros(16000, dtype="<i2").tobytes()
+        speech = np.full(16000, 1000, dtype="<i2").tobytes()
+
+        self.assertFalse(_LiveTranscriptionSession._has_any_speech(silence))
+        self.assertTrue(_LiveTranscriptionSession._has_any_speech(speech))
+        self.assertFalse(_LiveTranscriptionSession._has_recent_speech(silence))
+        self.assertTrue(_LiveTranscriptionSession._has_recent_speech(speech))
+
+    def test_live_server_transcription_uses_loopback_api_and_returns_text(self) -> None:
+        class _Response:
+            status = 200
+
+            @staticmethod
+            def read() -> bytes:
+                return b'{"text":"  recognized phrase.\\n"}'
+
+        connection = MagicMock()
+        connection.getresponse.return_value = _Response()
+        backend = WhisperCppBackend(VoiceConfig())
+        process = MagicMock()
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            server = root / "whisper-server.exe"
+            model = root / "model.bin"
+            wav = root / "speech.wav"
+            server.touch()
+            model.touch()
+            wav.write_bytes(b"test wav bytes")
+            backend.config = VoiceConfig(
+                whisper_server_executable_path=server,
+                whisper_model_path=model,
+            )
+            with patch.object(
+                backend,
+                "_ensure_server",
+                return_value=(process, 43210),
+            ) as ensure_server, patch(
+                "app.audio.whisper_cpp.http.client.HTTPConnection",
+                return_value=connection,
+            ) as connection_factory:
+                first = backend.transcribe_file(str(wav), use_persistent_server=True)
+                second = backend.transcribe_file(str(wav), use_persistent_server=True)
+
+        self.assertTrue(first.success)
+        self.assertEqual(first.text, "recognized phrase.")
+        self.assertEqual(second.text, first.text)
+        self.assertEqual(ensure_server.call_count, 2)
+        self.assertEqual(
+            connection_factory.call_args_list,
+            [call("127.0.0.1", 43210, timeout=60.0)] * 2,
+        )
+        for request_call in connection.request.call_args_list:
+            self.assertEqual(request_call.args[:2], ("POST", "/inference"))
+            self.assertIn(
+                b'Content-Disposition: form-data; name="file"',
+                request_call.kwargs["body"],
+            )
 
 
 class TestKokoroTTS(unittest.TestCase):

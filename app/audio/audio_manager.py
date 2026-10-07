@@ -27,7 +27,7 @@ All audio output is EXPLICIT: the caller calls speak().
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 from app.audio.kokoro_tts import KokoroTTSService
 from app.audio.piper_tts import PiperTTSService
@@ -76,6 +76,31 @@ class AudioManager:
             duration_seconds=duration_seconds,
             device=device,
         )
+
+    def warm_up_stt(self) -> bool:
+        """Load the local Whisper model without opening the microphone."""
+        return self._stt.warm_up()
+
+    def start_listening(
+        self,
+        on_partial: Callable[[str], None],
+        on_complete: Callable[[SpeechResult], None],
+        on_started: Callable[[], None],
+    ) -> None:
+        """Start a live microphone session without blocking the caller."""
+        self._stt.start_live_session(
+            on_partial=on_partial,
+            on_complete=on_complete,
+            on_started=on_started,
+        )
+
+    def stop_listening(self) -> None:
+        """Stop capture and finalize the current live transcription."""
+        self._stt.stop_live_session()
+
+    def cancel_listening(self, wait: bool = False) -> None:
+        """Cancel active live transcription, optionally waiting for cleanup."""
+        self._stt.cancel_live_session(wait=wait)
 
     def transcribe(
         self,
@@ -131,5 +156,6 @@ class AudioManager:
         return self._tts.is_speaking
 
     def close(self) -> None:
-        """Stop speech and release the persistent speech worker."""
+        """Stop speech and microphone capture, then release the TTS worker."""
+        self._stt.close()
         self._tts.close()

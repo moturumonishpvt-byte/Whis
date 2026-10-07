@@ -12,6 +12,7 @@ from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from app.ai.router import RoutingPolicy
+from app.audio.speech_to_text import SpeechResult
 from app.ui.facade import ChatReply, WHISApplication, sanitize_assistant_text
 from app.ui.settings import UISettings
 
@@ -50,6 +51,9 @@ class MainWindow:
         self._events: Queue[tuple[str, object]] = Queue()
         self._cancel_event: Optional[threading.Event] = None
         self._busy = False
+        self._voice_listening = False
+        self._voice_finalizing = False
+        self._voice_original_text = ""
         self._speech_active = False
         self._active_speech_cancel_event: Optional[threading.Event] = None
         self._speech_queue: Queue[tuple[tuple[str, ...], threading.Event]] = Queue()
@@ -71,6 +75,8 @@ class MainWindow:
         self.root.after(20, self._poll_events)
         if self.application.settings.tts_enabled:
             self._start_worker(self.application.warm_up_tts)
+        if self.application.settings.voice_enabled:
+            self._start_worker(self.application.warm_up_stt)
 
     def _build_widgets(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -245,29 +251,70 @@ class MainWindow:
                     self._active_speech_cancel_event = None
 
     def start_voice_input(self) -> None:
+        if self._voice_listening:
+            self.stop_voice_input()
+            return
+        if self._voice_finalizing:
+            return
         if self._busy or self._closing:
             return
         if not self.application.settings.voice_enabled:
             messagebox.showinfo("Voice input", "Voice input is disabled in Settings.", parent=self.root)
             return
         self._busy = True
+        self._voice_listening = True
+        self._voice_original_text = self.input_var.get()
         cancel_event = threading.Event()
         self._cancel_event = cancel_event
         self.send_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
-        self.activity_var.set("Listening...")
+        self.voice_button.configure(text="■ Stop listening", state="normal")
+        self.activity_var.set("Starting microphone...")
+        try:
+            self.application.start_listening(
+                on_partial=lambda text: self._events.put(
+                    ("partial_transcription", (cancel_event, text))
+                ),
+                on_complete=lambda result: self._events.put(
+                    ("transcription", (result, cancel_event))
+                ),
+                on_started=lambda: self._events.put(
+                    ("listening_started", cancel_event)
+                ),
+            )
+        except Exception as exc:
+            logger.exception("WHIS live speech transcription could not start.")
+            self._events.put((
+                "transcription",
+                (
+                    SpeechResult(
+                        success=False,
+                        backend="whisper.cpp",
+                        error=f"Could not start live transcription: {exc}",
+                    ),
+                    cancel_event,
+                ),
+            ))
 
-        def worker() -> None:
-            try:
-                result = self.application.listen_once()
-                self._events.put(("transcription", (result, cancel_event)))
-            except Exception:
-                logger.exception("WHIS speech transcription failed.")
-                self._events.put(("error", "Transcription failed. Check the WHIS log for details."))
-
-        self._start_worker(worker)
+    def stop_voice_input(self) -> None:
+        """Stop microphone capture and finalize, preserving the current partial."""
+        if not self._voice_listening or self._voice_finalizing:
+            return
+        self._voice_listening = False
+        self._voice_finalizing = True
+        self.voice_button.configure(text="Finalizing...", state="disabled")
+        self.activity_var.set("Finalizing transcription...")
+        self.application.stop_listening()
 
     def cancel_request(self) -> None:
+        if self._voice_listening or self._voice_finalizing:
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            self.application.cancel_listening()
+            self.input_var.set(self._voice_original_text)
+            self._finish_request(self._cancel_event)
+            self.activity_var.set("Listening canceled")
+            return
         if self._speech_active:
             self._stop_speech_nonblocking()
             self._speech_active = False
@@ -324,17 +371,30 @@ class MainWindow:
                     self.activity_var.set("Request failed")
                 elif kind == "transcription":
                     result, cancel_event = payload
+                    if cancel_event is not self._cancel_event:
+                        continue
                     if cancel_event.is_set():
                         self.activity_var.set("Listening canceled")
                     elif result.success and result.text:
                         self.input_var.set(result.text)
                         self.input.focus_set()
-                        self.activity_var.set(f"Transcribed with {result.backend}")
+                        self.activity_var.set(f"Final transcript with {result.backend}")
                     else:
                         self.activity_var.set("Transcription unavailable")
                         detail = result.limitation or result.error or "No speech was recognized."
                         messagebox.showinfo("Voice input unavailable", detail, parent=self.root)
                     self._finish_request(cancel_event)
+                elif kind == "listening_started":
+                    if payload is self._cancel_event and self._voice_listening:
+                        self.activity_var.set("Listening...")
+                elif kind == "partial_transcription":
+                    cancel_event, text = payload
+                    if (
+                        cancel_event is self._cancel_event
+                        and not cancel_event.is_set()
+                        and (self._voice_listening or self._voice_finalizing)
+                    ):
+                        self.input_var.set(text)
                 elif kind == "speech":
                     speech_success, speech_error = payload
                     self._speech_active = False
@@ -410,7 +470,10 @@ class MainWindow:
         if cancel_event is not None and cancel_event is not self._cancel_event:
             return
         self._busy = False
+        self._voice_listening = False
+        self._voice_finalizing = False
         self._cancel_event = None
+        self.voice_button.configure(text="🎤 Voice", state="normal")
         self.send_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
 
@@ -553,6 +616,8 @@ class MainWindow:
         self._closing = True
         if self._cancel_event is not None:
             self._cancel_event.set()
+        self.application.cancel_listening()
+        self._start_worker(lambda: self.application.cancel_listening(wait=True))
         self._stop_speech_nonblocking()
         self.activity_var.set("Closing after the current backend operation finishes...")
         self._finish_close_when_idle()
