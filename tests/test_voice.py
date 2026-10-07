@@ -20,6 +20,7 @@ from app.audio.voice_config import VoiceConfig
 from app.audio.whisper_cpp import (
     WhisperCppBackend,
     _LiveTranscriptionSession,
+    _trim_silence,
     parse_whisper_transcript,
 )
 
@@ -289,6 +290,16 @@ class TestWhisperCpp(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertEqual(result.text, "recognized phrase")
         self.assertEqual(result.backend, "whisper.cpp")
+        command = run_mock.call_args.args[0]
+        for option, value in (
+            ("-tp", "0.0"),
+            ("-tpi", "0.2"),
+            ("-bo", "5"),
+            ("-bs", "5"),
+            ("-nth", "0.6"),
+        ):
+            self.assertEqual(command[command.index(option) + 1], value)
+        self.assertIn("-sns", command)
         self.assertFalse(Path(run_mock.call_args.args[0][run_mock.call_args.args[0].index("-of") + 1] + ".txt").exists())
 
     def test_persistent_server_cancel_reports_cancellation(self) -> None:
@@ -325,6 +336,43 @@ class TestWhisperCpp(unittest.TestCase):
 
         self.assertFalse(result.success)
         self.assertEqual(result.error, "Speech transcription was canceled.")
+
+    def test_persistent_server_disables_cross_request_text_context(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            server = root / "whisper-server.exe"
+            model = root / "model.bin"
+            server.touch()
+            model.touch()
+            config = VoiceConfig(
+                whisper_server_executable_path=server,
+                whisper_model_path=model,
+            )
+            backend = WhisperCppBackend(config)
+            process = MagicMock()
+            process.poll.return_value = None
+            health_response = MagicMock(status=200)
+            connection = MagicMock()
+            connection.getresponse.return_value = health_response
+            port_socket = MagicMock()
+            port_socket.__enter__.return_value = port_socket
+            port_socket.getsockname.return_value = ("127.0.0.1", 43210)
+
+            with patch(
+                "app.audio.whisper_cpp.socket.socket",
+                return_value=port_socket,
+            ), patch(
+                "app.audio.whisper_cpp.subprocess.Popen",
+                return_value=process,
+            ) as popen, patch(
+                "app.audio.whisper_cpp.http.client.HTTPConnection",
+                return_value=connection,
+            ):
+                backend._ensure_server()
+                backend.close()
+
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("-mc") + 1], "0")
 
     def test_microphone_capture_uses_16khz_mono_and_cleans_wav(self) -> None:
         import numpy as np
@@ -365,18 +413,24 @@ class TestWhisperCpp(unittest.TestCase):
         completed = threading.Event()
         partials: list[str] = []
         results = []
-        backend.transcribe_file = MagicMock(side_effect=[
-            SpeechResult(
+        partial_decode_count = 0
+
+        def transcribe(_path, *, decode_profile, **_kwargs):
+            nonlocal partial_decode_count
+            if decode_profile == "partial":
+                partial_decode_count += 1
+                text = "Give me a longer explanation"
+                if partial_decode_count > 1:
+                    text += " of binary search."
+            else:
+                text = "Give me a longer explanation of binary search."
+            return SpeechResult(
                 success=True,
-                text="Give me a longer explanation",
+                text=text,
                 backend="whisper.cpp",
-            ),
-            SpeechResult(
-                success=True,
-                text="Give me a longer explanation of binary search.",
-                backend="whisper.cpp",
-            ),
-        ])
+            )
+
+        backend.transcribe_file = MagicMock(side_effect=transcribe)
 
         with patch("sounddevice.InputStream", _FakeInputStream):
             backend.start_live_session(
@@ -389,15 +443,24 @@ class TestWhisperCpp(unittest.TestCase):
             backend.stop_live_session()
             self.assertTrue(completed.wait(timeout=5))
 
-        self.assertEqual(partials, ["Give me a longer explanation"])
+        self.assertTrue(partials)
+        self.assertEqual(partials[0], "Give me a longer explanation")
         self.assertEqual(
             results[0].text,
             "Give me a longer explanation of binary search.",
         )
-        self.assertEqual(backend.transcribe_file.call_count, 2)
-        for call in backend.transcribe_file.call_args_list:
+        self.assertGreaterEqual(backend.transcribe_file.call_count, 2)
+        for call in backend.transcribe_file.call_args_list[:-1]:
             self.assertTrue(call.kwargs["use_persistent_server"])
             self.assertEqual(call.kwargs["cancel_event"].is_set(), False)
+            self.assertEqual(call.kwargs["decode_profile"], "partial")
+        self.assertEqual(
+            backend.transcribe_file.call_args_list[-1].kwargs["decode_profile"],
+            "final",
+        )
+        self.assertFalse(
+            backend.transcribe_file.call_args_list[-1].kwargs["use_persistent_server"]
+        )
         backend.close()
 
     def test_stop_during_partial_decode_stops_microphone_before_finalizing(self) -> None:
@@ -459,6 +522,71 @@ class TestWhisperCpp(unittest.TestCase):
             delta=0.1,
         )
         backend.close()
+
+    def test_live_hypotheses_publish_only_the_common_stable_prefix(self) -> None:
+        stable = _LiveTranscriptionSession._common_stable_prefix(
+            ["What", "is", "the", "difference", "between", "stack", "and", "Q?"],
+            ["what", "is", "the", "difference", "between", "stack", "and", "queue?"],
+        )
+
+        self.assertEqual(stable, ["what", "is", "the", "difference", "between", "stack", "and"])
+        self.assertEqual(
+            _LiveTranscriptionSession._meaningful_partial("[BLANK_AUDIO]"),
+            [],
+        )
+
+    def test_final_silence_trim_keeps_padding_and_removes_only_edges(self) -> None:
+        import numpy as np
+
+        silence = np.zeros(16000, dtype="<i2")
+        speech = np.full(16000, 1600, dtype="<i2")
+        recording = silence.tobytes() + speech.tobytes() + silence.tobytes()
+
+        trimmed, leading, trailing = _trim_silence(recording)
+
+        self.assertAlmostEqual(leading, 0.75, delta=0.02)
+        self.assertAlmostEqual(trailing, 0.75, delta=0.02)
+        self.assertAlmostEqual(len(trimmed) / 32000, 1.5, delta=0.02)
+
+    def test_final_silence_trim_returns_empty_for_all_silence(self) -> None:
+        import numpy as np
+
+        silence = np.zeros(16000, dtype="<i2").tobytes()
+
+        trimmed, leading, trailing = _trim_silence(silence)
+
+        self.assertEqual(trimmed, b"")
+        self.assertEqual(leading, 1.0)
+        self.assertEqual(trailing, 0.0)
+
+    def test_vad_rejects_short_impulse_and_background_level_noise(self) -> None:
+        import numpy as np
+
+        audio = np.full(16000, 80, dtype="<i2")
+        audio[4000:4320] = 2500
+
+        self.assertFalse(_LiveTranscriptionSession._has_any_speech(audio.tobytes()))
+
+    def test_partial_window_is_bounded_and_stale_audio_is_not_decoded(self) -> None:
+        window_bytes = 20 * 16000 * 2
+        audio = b"\x01" * (window_bytes + 16000)
+
+        window = _LiveTranscriptionSession._partial_audio_window(audio)
+
+        self.assertEqual(len(window), window_bytes)
+        self.assertEqual(window, audio[-window_bytes:])
+        self.assertFalse(
+            _LiveTranscriptionSession._needs_partial_decode(
+                100000,
+                100000,
+            )
+        )
+        self.assertTrue(
+            _LiveTranscriptionSession._needs_partial_decode(
+                100000 + 16000,
+                100000,
+            )
+        )
 
     def test_live_microphone_failure_completes_with_error(self) -> None:
         backend = WhisperCppBackend(VoiceConfig())
@@ -548,7 +676,11 @@ class TestWhisperCpp(unittest.TestCase):
                 return_value=connection,
             ) as connection_factory:
                 first = backend.transcribe_file(str(wav), use_persistent_server=True)
-                second = backend.transcribe_file(str(wav), use_persistent_server=True)
+                second = backend.transcribe_file(
+                    str(wav),
+                    use_persistent_server=True,
+                    decode_profile="partial",
+                )
 
         self.assertTrue(first.success)
         self.assertEqual(first.text, "recognized phrase.")
@@ -558,11 +690,42 @@ class TestWhisperCpp(unittest.TestCase):
             connection_factory.call_args_list,
             [call("127.0.0.1", 43210, timeout=60.0)] * 2,
         )
+        request_bodies = [
+            request_call.kwargs["body"]
+            for request_call in connection.request.call_args_list
+        ]
         for request_call in connection.request.call_args_list:
             self.assertEqual(request_call.args[:2], ("POST", "/inference"))
             self.assertIn(
                 b'Content-Disposition: form-data; name="file"',
                 request_call.kwargs["body"],
+            )
+        final_body = connection.request.call_args_list[0].kwargs["body"]
+        partial_body = connection.request.call_args_list[1].kwargs["body"]
+        self.assertIn(
+            b'name="beam_size"\r\n\r\n5\r\n',
+            final_body,
+        )
+        self.assertIn(
+            b'name="beam_size"\r\n\r\n1\r\n',
+            partial_body,
+        )
+        self.assertIn(
+            b'name="temperature_inc"\r\n\r\n0.2\r\n',
+            final_body,
+        )
+        self.assertIn(
+            b'name="temperature_inc"\r\n\r\n0.0\r\n',
+            partial_body,
+        )
+        for body in request_bodies:
+            self.assertIn(
+                b'Content-Disposition: form-data; name="no_speech_thold"',
+                body,
+            )
+            self.assertIn(
+                b'Content-Disposition: form-data; name="suppress_nst"',
+                body,
             )
 
 

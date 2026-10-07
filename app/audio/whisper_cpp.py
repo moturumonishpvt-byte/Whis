@@ -14,17 +14,21 @@ import time
 import wave
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Callable, Optional, Protocol
+from typing import Callable, Literal, Optional, Protocol
 
 from app.audio.speech_to_text import SpeechResult
 from app.audio.voice_config import VoiceConfig
 
 logger = logging.getLogger(__name__)
 _SAMPLE_RATE = 16000
-_LIVE_DECODE_INTERVAL_SECONDS = 1.0
-_LIVE_MIN_AUDIO_SECONDS = 0.8
+_LIVE_DECODE_INTERVAL_SECONDS = 0.75
+_LIVE_MIN_AUDIO_SECONDS = 1.6
+_LIVE_MIN_NEW_AUDIO_SECONDS = 0.5
+_LIVE_PARTIAL_WINDOW_SECONDS = 20.0
 _LIVE_VAD_RMS_THRESHOLD = 180.0
+_FINAL_VAD_PADDING_SECONDS = 0.25
 _WHISPER_SERVER_START_TIMEOUT_SECONDS = 60.0
+_BLANK_TRANSCRIPT_MARKERS = {"[blank_audio]", "[silence]"}
 _TIMESTAMP_LINE = re.compile(
     r"^\s*\[\d{2}:\d{2}:\d{2}[.,]\d+\s*-->\s*\d{2}:\d{2}:\d{2}[.,]\d+\]\s*"
 )
@@ -38,6 +42,69 @@ def parse_whisper_transcript(output: str) -> str:
         if cleaned:
             lines.append(cleaned)
     return re.sub(r"\s+", " ", " ".join(lines)).strip()
+
+
+def _speech_activity_regions(
+    audio: bytes,
+    *,
+    minimum_duration_seconds: float = 0.25,
+) -> list[tuple[int, int]]:
+    import numpy as np
+
+    samples = np.frombuffer(audio, dtype="<i2")
+    if samples.size == 0:
+        return []
+    frame_samples = int(_SAMPLE_RATE * 0.02)
+    frame_count = (samples.size + frame_samples - 1) // frame_samples
+    padded = np.zeros(frame_count * frame_samples, dtype=np.float32)
+    padded[:samples.size] = samples
+    frames = padded.reshape(frame_count, frame_samples)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    noise_floor = min(float(np.percentile(rms, 20)), 150.0)
+    threshold = max(_LIVE_VAD_RMS_THRESHOLD, noise_floor * 3.0)
+    active = rms >= threshold
+    active_indices = np.flatnonzero(active)
+    if active_indices.size == 0:
+        return []
+
+    regions: list[tuple[int, int]] = []
+    start = previous = int(active_indices[0])
+    max_gap_frames = 5
+    minimum_frames = max(1, int(minimum_duration_seconds / 0.02))
+    for raw_index in active_indices[1:]:
+        index = int(raw_index)
+        if index - previous - 1 > max_gap_frames:
+            if previous - start + 1 >= minimum_frames:
+                regions.append((start * frame_samples, (previous + 1) * frame_samples))
+            start = index
+        previous = index
+    if previous - start + 1 >= minimum_frames:
+        regions.append((start * frame_samples, min(samples.size, (previous + 1) * frame_samples)))
+    return regions
+
+
+def _trim_silence(
+    audio: bytes,
+    *,
+    padding_seconds: float = _FINAL_VAD_PADDING_SECONDS,
+) -> tuple[bytes, float, float]:
+    """Trim low-energy edge frames while retaining padding around speech."""
+    import numpy as np
+
+    samples = np.frombuffer(audio, dtype="<i2")
+    if samples.size == 0:
+        return b"", 0.0, 0.0
+    regions = _speech_activity_regions(audio)
+    duration = samples.size / _SAMPLE_RATE
+    if not regions:
+        return b"", duration, 0.0
+    padding_samples = int(padding_seconds * _SAMPLE_RATE)
+    start = max(0, regions[0][0] - padding_samples)
+    end = min(samples.size, regions[-1][1] + padding_samples)
+    trimmed = samples[start:end].tobytes()
+    leading = start / _SAMPLE_RATE
+    trailing = (samples.size - end) / _SAMPLE_RATE
+    return trimmed, leading, trailing
 
 
 class WhisperCppBackend:
@@ -156,6 +223,7 @@ class WhisperCppBackend:
         *,
         cancel_event: Optional[threading.Event] = None,
         use_persistent_server: bool = False,
+        decode_profile: Literal["partial", "final"] = "final",
     ) -> SpeechResult:
         model = self.config.resolve_path(self.config.whisper_model_path)
         if not use_persistent_server:
@@ -199,6 +267,7 @@ class WhisperCppBackend:
                     audio,
                     duration_seconds=duration_seconds,
                     cancel_event=cancel_event or threading.Event(),
+                    decode_profile=decode_profile,
                 )
             except subprocess.TimeoutExpired:
                 return SpeechResult(
@@ -248,6 +317,12 @@ class WhisperCppBackend:
                     "-nt",
                     "-l", "en",
                     "-t", str(self.config.whisper_threads),
+                    "-tp", "0.0",
+                    "-tpi", "0.2",
+                    "-bo", "5",
+                    "-bs", "5",
+                    "-nth", "0.6",
+                    "-sns",
                     "--no-gpu",
                 ]
                 timeout = max(60.0, (duration_seconds or 0.0) * 4.0)
@@ -344,6 +419,7 @@ class WhisperCppBackend:
                     "--host", "127.0.0.1",
                     "--port", str(port),
                     "-t", str(self.config.whisper_threads),
+                    "-mc", "0",
                     "-ng",
                 ],
                 stdout=subprocess.DEVNULL,
@@ -408,19 +484,34 @@ class WhisperCppBackend:
         *,
         duration_seconds: Optional[float],
         cancel_event: threading.Event,
+        decode_profile: Literal["partial", "final"],
     ) -> str:
         process, port = self._ensure_server(cancel_event)
         if cancel_event.is_set():
             return ""
         boundary = f"----whis-{threading.get_ident()}-{time.monotonic_ns()}"
-        fields = (
-            ("response_format", "json"),
-            ("temperature", "0.0"),
-            ("temperature_inc", "0.2"),
-            ("language", "en"),
-            ("best_of", "5"),
-            ("beam_size", "5"),
-        )
+        if decode_profile == "partial":
+            fields = (
+                ("response_format", "json"),
+                ("temperature", "0.0"),
+                ("temperature_inc", "0.0"),
+                ("language", "en"),
+                ("best_of", "1"),
+                ("beam_size", "1"),
+                ("no_speech_thold", "0.6"),
+                ("suppress_nst", "true"),
+            )
+        else:
+            fields = (
+                ("response_format", "json"),
+                ("temperature", "0.0"),
+                ("temperature_inc", "0.2"),
+                ("language", "en"),
+                ("best_of", "5"),
+                ("beam_size", "5"),
+                ("no_speech_thold", "0.6"),
+                ("suppress_nst", "true"),
+            )
         body_parts: list[bytes] = []
         for name, value in fields:
             body_parts.append(
@@ -572,6 +663,7 @@ class _LiveTranscriptionSession:
         self._stream_lock = threading.Lock()
         self._input_stream: Optional[_StoppableInputStream] = None
         self._stream_stop_thread: Optional[threading.Thread] = None
+        self.final_silence_trimmed = (0.0, 0.0)
         self._thread = threading.Thread(
             target=self._run,
             name="whis-live-transcription",
@@ -633,25 +725,17 @@ class _LiveTranscriptionSession:
 
     @staticmethod
     def _has_recent_speech(audio: bytes) -> bool:
-        import numpy as np
-
         recent = audio[-int(_SAMPLE_RATE * 0.5) * 2:]
-        if not recent:
-            return False
-        samples = np.frombuffer(recent, dtype="<i2").astype(np.float32)
-        return float(np.sqrt(np.mean(samples * samples))) >= _LIVE_VAD_RMS_THRESHOLD
+        return bool(
+            _speech_activity_regions(
+                recent,
+                minimum_duration_seconds=0.12,
+            )
+        )
 
     @staticmethod
     def _has_any_speech(audio: bytes) -> bool:
-        import numpy as np
-
-        samples = np.frombuffer(audio, dtype="<i2").astype(np.float32)
-        window_size = _SAMPLE_RATE // 2
-        for start in range(0, len(samples), window_size):
-            window = samples[start:start + window_size]
-            if window.size and float(np.sqrt(np.mean(window * window))) >= _LIVE_VAD_RMS_THRESHOLD:
-                return True
-        return False
+        return bool(_speech_activity_regions(audio))
 
     def _transcribe_audio(self, audio: bytes) -> SpeechResult:
         duration = len(audio) / (_SAMPLE_RATE * 2)
@@ -667,6 +751,66 @@ class _LiveTranscriptionSession:
                 duration_seconds=duration,
                 cancel_event=self._cancel_event,
                 use_persistent_server=True,
+                decode_profile="partial",
+            )
+
+    @staticmethod
+    def _meaningful_partial(text: str) -> list[str]:
+        cleaned = parse_whisper_transcript(text)
+        if cleaned.casefold() in _BLANK_TRANSCRIPT_MARKERS:
+            return []
+        return cleaned.split()
+
+    @staticmethod
+    def _common_stable_prefix(
+        previous: list[str],
+        current: list[str],
+    ) -> list[str]:
+        stable: list[str] = []
+        for previous_word, current_word in zip(previous, current):
+            previous_key = re.sub(r"\W", "", previous_word).casefold()
+            current_key = re.sub(r"\W", "", current_word).casefold()
+            if not previous_key or previous_key != current_key:
+                break
+            stable.append(current_word)
+        return stable
+
+    @staticmethod
+    def _needs_partial_decode(audio_bytes: int, last_decoded_audio_bytes: int) -> bool:
+        return (
+            audio_bytes - last_decoded_audio_bytes
+            >= _LIVE_MIN_NEW_AUDIO_SECONDS * _SAMPLE_RATE * 2
+        )
+
+    @staticmethod
+    def _partial_audio_window(audio: bytes) -> bytes:
+        window_bytes = int(_LIVE_PARTIAL_WINDOW_SECONDS * _SAMPLE_RATE * 2)
+        return audio[-window_bytes:]
+
+    def _transcribe_final_audio(self, audio: bytes) -> SpeechResult:
+        trimmed, leading, trailing = _trim_silence(audio)
+        self.final_silence_trimmed = (leading, trailing)
+        if not trimmed or not self._has_any_speech(trimmed):
+            return SpeechResult(
+                success=False,
+                backend="whisper.cpp",
+                error="No speech was recognized.",
+                duration_seconds=0.0,
+            )
+        duration = len(trimmed) / (_SAMPLE_RATE * 2)
+        with tempfile.TemporaryDirectory(prefix="whis-live-stt-final-") as temp_dir:
+            wav_path = Path(temp_dir) / "microphone.wav"
+            with wave.open(str(wav_path), "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(_SAMPLE_RATE)
+                wav_file.writeframes(trimmed)
+            return self.backend.transcribe_file(
+                str(wav_path),
+                duration_seconds=duration,
+                cancel_event=self._cancel_event,
+                use_persistent_server=False,
+                decode_profile="final",
             )
 
     def _run(self) -> None:
@@ -702,8 +846,10 @@ class _LiveTranscriptionSession:
                 raise RuntimeError("Selected audio device has no microphone input.")
 
             last_decode_at = time.monotonic()
-            last_partial = ""
+            last_decoded_audio_bytes = 0
             previous_words: list[str] = []
+            has_published_hypothesis = False
+            last_published_partial = ""
             while not self._stop_event.is_set() and not self._cancel_event.is_set():
                 with sd.InputStream(
                     samplerate=_SAMPLE_RATE,
@@ -727,29 +873,44 @@ class _LiveTranscriptionSession:
                             now = time.monotonic()
                             if now - last_decode_at < _LIVE_DECODE_INTERVAL_SECONDS:
                                 continue
-                            last_decode_at = now
                             audio = self._snapshot_audio()
                             duration = len(audio) / (_SAMPLE_RATE * 2)
-                            if duration < _LIVE_MIN_AUDIO_SECONDS or not self._has_recent_speech(audio):
+                            if (
+                                duration < _LIVE_MIN_AUDIO_SECONDS
+                                or not self._needs_partial_decode(
+                                    len(audio),
+                                    last_decoded_audio_bytes,
+                                )
+                                or not self._has_recent_speech(audio)
+                            ):
                                 continue
-                            partial = self._transcribe_audio(audio)
+                            last_decode_at = now
+                            last_decoded_audio_bytes = len(audio)
+                            partial_audio = self._partial_audio_window(audio)
+                            partial = self._transcribe_audio(partial_audio)
                             if self._cancel_event.is_set():
                                 break
-                            if partial.success and partial.text and partial.text != last_partial:
-                                words = partial.text.split()
-                                stable_words = 0
-                                while (
-                                    stable_words < len(words)
-                                    and stable_words < len(previous_words)
-                                    and words[stable_words] == previous_words[stable_words]
-                                ):
-                                    stable_words += 1
-                                provisional = words[stable_words:]
-                                stable = words[:stable_words]
-                                display_text = " ".join((*stable, *provisional))
-                                self.on_partial(display_text)
-                                previous_words = words
-                                last_partial = partial.text
+                            if partial.success and partial.text:
+                                words = self._meaningful_partial(partial.text)
+                                if len(words) >= 2:
+                                    stable = self._common_stable_prefix(
+                                        previous_words,
+                                        words,
+                                    )
+                                    if not has_published_hypothesis:
+                                        display_text = " ".join(words)
+                                        has_published_hypothesis = True
+                                    elif len(stable) >= 2:
+                                        display_text = " ".join(stable)
+                                    else:
+                                        display_text = ""
+                                    if (
+                                        display_text
+                                        and display_text != last_published_partial
+                                    ):
+                                        self.on_partial(display_text)
+                                        last_published_partial = display_text
+                                    previous_words = words
                     finally:
                         with self._stream_lock:
                             if self._input_stream is stream:
@@ -770,15 +931,8 @@ class _LiveTranscriptionSession:
                         error="No speech was captured.",
                         duration_seconds=0.0,
                     )
-                elif not self._has_any_speech(audio):
-                    result = SpeechResult(
-                        success=False,
-                        backend="whisper.cpp",
-                        error="No speech was recognized.",
-                        duration_seconds=len(audio) / (_SAMPLE_RATE * 2),
-                    )
                 else:
-                    result = self._transcribe_audio(audio)
+                    result = self._transcribe_final_audio(audio)
         except Exception as exc:
             logger.warning("Live microphone transcription failed: %s", exc)
             result = SpeechResult(
