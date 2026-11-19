@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WHIS Autonomous Agent</title>
+  <style>
+    :root {
+      --bg: var(--vscode-editor-background, #1e1e1e);
+      --fg: var(--vscode-editor-foreground, #d4d4d4);
+      --card-bg: var(--vscode-sideBar-background, #252526);
+      --accent: var(--vscode-button-background, #0e639c);
+      --accent-fg: var(--vscode-button-foreground, #ffffff);
+      --border: var(--vscode-widget-border, #3c3c3c);
+      --success: #3fb950;
+      --warning: #d29922;
+      --error: #f85149;
+      --font-mono: var(--vscode-editor-font-family, monospace);
+    }
+    body {
+      background-color: var(--bg);
+      color: var(--fg);
+      font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      margin: 0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 12px;
+      background: #333;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--error);
+    }
+    .status-dot.online {
+      background: var(--success);
+    }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+    }
+    textarea, input[type="text"] {
+      width: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      padding: 8px;
+      box-sizing: border-box;
+      border-radius: 4px;
+      font-family: inherit;
+    }
+    button {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border: none;
+      padding: 6px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .button-group {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .state-banner {
+      padding: 8px 12px;
+      border-radius: 4px;
+      font-weight: bold;
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+      margin-bottom: 8px;
+      display: inline-block;
+    }
+    .state-Created, .state-Analyzing, .state-Planning, .state-Executing { background: #0c4a6e; color: #38bdf8; }
+    .state-Completed { background: #064e3b; color: #34d399; }
+    .state-Failed, .state-Cancelled { background: #4c0519; color: #fb7185; }
+    .state-AwaitingApproval { background: #78350f; color: #fbbf24; }
+    .state-Paused { background: #374151; color: #9ca3af; }
+    
+    .approval-box {
+      border: 1px solid var(--warning);
+      background: rgba(210, 153, 34, 0.1);
+      padding: 12px;
+      border-radius: 4px;
+      margin-top: 8px;
+    }
+    .subtasks-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .subtask-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      background: var(--bg);
+      border-radius: 4px;
+      font-size: 13px;
+    }
+    .feed {
+      max-height: 150px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg);
+      padding: 8px;
+      border-radius: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .feed-item {
+      border-left: 2px solid var(--accent);
+      padding-left: 6px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <div style="font-weight: bold; font-size: 16px;">WHIS AUTONOMOUS AGENT</div>
+    <div class="status-badge">
+      <div id="statusDot" class="status-dot"></div>
+      <span id="statusText">Checking...</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight: bold; margin-bottom: 6px;">New Engineering Task</div>
+    <textarea id="taskObjective" rows="3" placeholder="Describe the software engineering goal (e.g. Implement user login with JWT)"></textarea>
+    <div class="button-group">
+      <button id="btnSubmit">Submit Task</button>
+      <button id="btnVoice" style="background: #374151;">🎤 Record Voice</button>
+      <button id="btnRefreshHistory" style="background: transparent; border: 1px solid var(--border);">History</button>
+    </div>
+  </div>
+
+  <div id="activeTaskCard" class="card" style="display: none;">
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+      <span id="taskStateBadge" class="state-banner">IDLE</span>
+      <span id="taskIdDisplay" style="font-family: var(--font-mono); font-size: 11px; opacity: 0.6;"></span>
+    </div>
+    <div id="taskObjectiveDisplay" style="margin-bottom: 12px; font-weight: 500;"></div>
+
+    <div id="approvalSection" class="approval-box" style="display: none;">
+      <div style="font-weight: bold; color: var(--warning);">⚠️ High-Risk Action Approval Required</div>
+      <p style="font-size: 12px; margin: 4px 0 8px 0;">This engineering plan requires destructive operations or commands that need user review.</p>
+      <div class="button-group">
+        <button id="btnApprove" style="background: var(--success); color: black;">Approve & Proceed</button>
+        <button id="btnReject" style="background: var(--error);">Reject & Cancel</button>
+      </div>
+    </div>
+
+    <div style="margin-top: 8px;">
+      <div style="font-size: 12px; font-weight: bold; opacity: 0.8;">Subtasks & Plan</div>
+      <div id="subtasksList" class="subtasks-list"></div>
+    </div>
+
+    <div style="margin-top: 12px;">
+      <div style="font-size: 12px; font-weight: bold; opacity: 0.8; margin-bottom: 4px;">Live Activity</div>
+      <div id="activityFeed" class="feed"></div>
+    </div>
+
+    <div class="button-group" style="margin-top: 12px;">
+      <button id="btnPause" style="background: #4b5563;">Pause</button>
+      <button id="btnResume" style="background: #4b5563; display: none;">Resume</button>
+      <button id="btnCancel" style="background: var(--error);">Cancel</button>
+    </div>
+  </div>
+
+  <div id="historyCard" class="card" style="display: none;">
+    <div style="font-weight: bold; margin-bottom: 6px;">Previous Tasks</div>
+    <div id="historyList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+  </div>
+
+  <script>
+    const vscode = acquireVsCodeApi();
+
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const btnSubmit = document.getElementById('btnSubmit');
+    const btnVoice = document.getElementById('btnVoice');
+    const taskObjective = document.getElementById('taskObjective');
+
+    const activeTaskCard = document.getElementById('activeTaskCard');
+    const taskStateBadge = document.getElementById('taskStateBadge');
+    const taskIdDisplay = document.getElementById('taskIdDisplay');
+    const taskObjectiveDisplay = document.getElementById('taskObjectiveDisplay');
+    const subtasksList = document.getElementById('subtasksList');
+    const activityFeed = document.getElementById('activityFeed');
+    const approvalSection = document.getElementById('approvalSection');
+
+    const btnApprove = document.getElementById('btnApprove');
+    const btnReject = document.getElementById('btnReject');
+    const btnPause = document.getElementById('btnPause');
+    const btnResume = document.getElementById('btnResume');
+    const btnCancel = document.getElementById('btnCancel');
+    const btnRefreshHistory = document.getElementById('btnRefreshHistory');
+    const historyCard = document.getElementById('historyCard');
+    const historyList = document.getElementById('historyList');
+
+    let currentTaskId = null;
+    let currentWorkspace = null;
+
+    vscode.postMessage({ command: 'checkHealth' });
+
+    btnSubmit.addEventListener('click', () => {
+      const obj = taskObjective.value.trim();
+      if (!obj) return;
+      vscode.postMessage({ command: 'submitTask', objective: obj, workspace: currentWorkspace });
+    });
+
+    btnVoice.addEventListener('click', () => {
+      vscode.postMessage({ command: 'transcribe' });
+    });
+
+    btnApprove.addEventListener('click', () => {
+      if (currentTaskId) vscode.postMessage({ command: 'approveTask', taskId: currentTaskId });
+    });
+
+    btnReject.addEventListener('click', () => {
+      if (currentTaskId) vscode.postMessage({ command: 'cancelTask', taskId: currentTaskId });
+    });
+
+    btnPause.addEventListener('click', () => {
+      if (currentTaskId) vscode.postMessage({ command: 'pauseTask', taskId: currentTaskId });
+    });
+
+    btnResume.addEventListener('click', () => {
+      if (currentTaskId) vscode.postMessage({ command: 'resumeTask', taskId: currentTaskId });
+    });
+
+    btnCancel.addEventListener('click', () => {
+      if (currentTaskId) vscode.postMessage({ command: 'cancelTask', taskId: currentTaskId });
+    });
+
+    btnRefreshHistory.addEventListener('click', () => {
+      vscode.postMessage({ command: 'listTasks' });
+      historyCard.style.display = historyCard.style.display === 'none' ? 'block' : 'none';
+    });
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case 'initContext':
+          if (msg.workspace) {
+            currentWorkspace = msg.workspace;
+          }
+          break;
+
+        case 'healthStatus':
+          if (msg.ok) {
+            statusDot.classList.add('online');
+            statusText.textContent = 'Server Online';
+          } else {
+            statusDot.classList.remove('online');
+            statusText.textContent = 'Offline';
+          }
+          break;
+
+        case 'taskCreated':
+          currentTaskId = msg.taskId;
+          activeTaskCard.style.display = 'block';
+          taskIdDisplay.textContent = currentTaskId;
+          taskObjectiveDisplay.textContent = taskObjective.value || 'Active Task';
+          taskStateBadge.textContent = msg.state || 'Created';
+          taskStateBadge.className = 'state-banner state-' + (msg.state ? msg.state.replace(/\s+/g, '') : 'Created');
+          taskObjective.value = '';
+          subtasksList.innerHTML = '';
+          activityFeed.innerHTML = '<div class="feed-item">Task created: ' + currentTaskId + '</div>';
+          break;
+
+        case 'taskUpdate':
+          renderTask(msg.task);
+          break;
+
+        case 'taskList':
+          renderHistory(msg.tasks);
+          break;
+
+        case 'transcriptResult':
+          if (msg.transcript) {
+            taskObjective.value = msg.transcript;
+          }
+          break;
+      }
+    });
+
+    function renderTask(task) {
+      if (!task) return;
+      currentTaskId = task.task_id;
+      activeTaskCard.style.display = 'block';
+      taskIdDisplay.textContent = task.task_id;
+      taskObjectiveDisplay.textContent = task.objective;
+      taskStateBadge.textContent = task.state;
+      taskStateBadge.className = 'state-banner state-' + (task.state ? task.state.replace(/\s+/g, '') : 'Unknown');
+
+      if (task.state === 'Awaiting Approval') {
+        approvalSection.style.display = 'block';
+      } else {
+        approvalSection.style.display = 'none';
+      }
+
+      if (task.state === 'Paused') {
+        btnPause.style.display = 'none';
+        btnResume.style.display = 'inline-block';
+      } else {
+        btnPause.style.display = 'inline-block';
+        btnResume.style.display = 'none';
+      }
+
+      if (task.error && (!activityFeed.lastElementChild || !activityFeed.lastElementChild.textContent.includes(task.error))) {
+        const errDiv = document.createElement('div');
+        errDiv.className = 'feed-item';
+        errDiv.style.color = 'var(--error)';
+        errDiv.textContent = 'Error: ' + task.error;
+        activityFeed.appendChild(errDiv);
+      }
+
+      if (task.plan_json) {
+        try {
+          const plan = typeof task.plan_json === 'string' ? JSON.parse(task.plan_json) : task.plan_json;
+          if (plan && plan.subtasks) {
+            subtasksList.innerHTML = plan.subtasks.map(st => {
+              const status = (st.status || '').toUpperCase();
+              const icon = status === 'COMPLETED' ? '✅' : (status === 'FAILED' ? '❌' : (status === 'RUNNING' ? '🔄' : '⏳'));
+              return `
+                <div class="subtask-item">
+                  <span>${icon}</span>
+                  <span style="font-weight: 500;">${st.title || st.id}</span>
+                  <span style="opacity: 0.5; font-size: 11px; margin-left: auto;">[${st.assigned_specialist || 'general'}]</span>
+                </div>
+              `;
+            }).join('');
+          }
+        } catch(e) {
+          console.error('Failed to parse plan_json:', e);
+        }
+      }
+    }
+
+    function renderHistory(tasks) {
+      if (!tasks || !tasks.length) {
+        historyList.innerHTML = '<div style="font-size: 12px; opacity: 0.6;">No past tasks found.</div>';
+        return;
+      }
+      historyList.innerHTML = tasks.slice(0, 5).map(t => `
+        <div style="background: var(--bg); padding: 6px; border-radius: 4px; font-size: 12px; cursor: pointer;" onclick="loadTask('${t.task_id}')">
+          <div style="font-weight: 500;">${t.objective}</div>
+          <div style="font-size: 10px; opacity: 0.6;">${t.state} • ${new Date(t.created_at * 1000).toLocaleTimeString()}</div>
+        </div>
+      `).join('');
+    }
+
+    function loadTask(taskId) {
+      vscode.postMessage({ command: 'getTask', taskId });
+    }
+  </script>
+</body>
+</html>

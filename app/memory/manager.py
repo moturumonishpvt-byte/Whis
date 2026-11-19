@@ -258,6 +258,10 @@ class MemoryManager:
         """List all memories, optionally filtered by category."""
         return self.storage.list_all(category=category)
 
+    def count(self, category: Optional[Union[str, MemoryCategory]] = None) -> int:
+        """Return the number of stored memories, optionally filtered by category."""
+        return self.storage.count(category=category)
+
     def clear(
         self,
         category: Optional[Union[str, MemoryCategory]] = None,

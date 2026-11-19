@@ -1,8 +1,9 @@
-"""On-demand microphone recording and local whisper.cpp transcription."""
+﻿"""On-demand microphone recording and local whisper.cpp transcription."""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 import http.client
 import json
 import re
@@ -117,13 +118,26 @@ class WhisperCppBackend:
         self._server_lock = threading.Lock()
         self._server_process: Optional[subprocess.Popen[bytes]] = None
         self._server_port: Optional[int] = None
+        self._partial_backend_lock = threading.Lock()
+        self._partial_backend: Optional["WhisperCppBackend"] = None
 
     def warm_up(self) -> bool:
-        """Load the configured local Whisper model into the persistent server."""
+        """Load the configured Whisper models into their persistent servers."""
         if not self.config.voice_enabled:
             return False
         try:
             self._ensure_server()
+
+            partial_setting = self.config.whisper_partial_model_path
+            if partial_setting is not None:
+                final_model = self.config.resolve_path(self.config.whisper_model_path)
+                partial_model = self.config.resolve_path(partial_setting)
+
+                if partial_model != final_model:
+                    partial_backend = self._get_partial_backend()
+                    if partial_backend is not self and not partial_backend.warm_up():
+                        return False
+
             return True
         except Exception as exc:
             logger.warning("Whisper server warm-up failed: %s", exc)
@@ -167,10 +181,15 @@ class WhisperCppBackend:
                 session.join()
 
     def close(self) -> None:
-        """Cancel an active session and release its worker before shutdown."""
+        """Cancel an active session and release all local Whisper workers."""
         self.cancel_live_session(wait=True)
         with self._server_lock:
             self._stop_server_locked()
+        with self._partial_backend_lock:
+            partial_backend = self._partial_backend
+            self._partial_backend = None
+        if partial_backend is not None:
+            partial_backend.close()
 
     def record_and_transcribe(
         self,
@@ -225,6 +244,21 @@ class WhisperCppBackend:
         use_persistent_server: bool = False,
         decode_profile: Literal["partial", "final"] = "final",
     ) -> SpeechResult:
+        if decode_profile == "partial" and self.config.whisper_partial_model_path:
+            final_model = self.config.resolve_path(self.config.whisper_model_path)
+            partial_model = self.config.resolve_path(
+                self.config.whisper_partial_model_path
+            )
+            if partial_model != final_model:
+                partial_backend = self._get_partial_backend()
+                return partial_backend.transcribe_file(
+                    audio_path,
+                    duration_seconds=duration_seconds,
+                    cancel_event=cancel_event,
+                    use_persistent_server=use_persistent_server,
+                    decode_profile="partial",
+                )
+
         model = self.config.resolve_path(self.config.whisper_model_path)
         if not use_persistent_server:
             executable = self.config.resolve_path(self.config.whisper_executable_path)
@@ -390,6 +424,42 @@ class WhisperCppBackend:
                 error=f"Speech transcription failed: {exc}",
                 duration_seconds=duration_seconds,
             )
+
+    def _get_partial_backend(self) -> "WhisperCppBackend":
+        final_model = self.config.resolve_path(self.config.whisper_model_path)
+        partial_setting = self.config.whisper_partial_model_path
+        if partial_setting is None:
+            return self
+
+        partial_model = self.config.resolve_path(partial_setting)
+        if partial_model == final_model:
+            return self
+
+        with self._partial_backend_lock:
+            if self._partial_backend is None:
+                partial_config = replace(
+                    self.config,
+                    whisper_model_path=partial_setting,
+                    whisper_partial_model_path=partial_setting,
+                )
+                self._partial_backend = WhisperCppBackend(partial_config)
+            return self._partial_backend
+
+    def transcribe_partial_file(
+        self,
+        audio_path: str,
+        duration_seconds: Optional[float] = None,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> SpeechResult:
+        backend = self._get_partial_backend()
+        return backend.transcribe_file(
+            audio_path,
+            duration_seconds=duration_seconds,
+            cancel_event=cancel_event,
+            use_persistent_server=True,
+            decode_profile="partial",
+        )
 
     def _ensure_server(
         self,
@@ -950,3 +1020,4 @@ class _LiveTranscriptionSession:
                 logger.exception("Live transcription completion callback failed.")
             finally:
                 self._running.clear()
+

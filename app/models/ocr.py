@@ -56,9 +56,18 @@ class OCREngine:
         self,
         runtime_adapter=None,
         model_registry=None,
+        http_client=None,
     ) -> None:
         self._runtime_adapter = runtime_adapter
         self._model_registry = model_registry
+        self._http_client = http_client
+
+    def _get_http_client(self):
+        """Lazy-initialize HttpModelClient if not provided."""
+        if self._http_client is None:
+            from app.ai.http_client import HttpModelClient
+            self._http_client = HttpModelClient()
+        return self._http_client
 
     def _get_runtime_and_registry(self):
         """Lazy-initialize runtime and registry if not injected."""
@@ -141,21 +150,93 @@ class OCREngine:
                 error=str(exc),
             )
 
+    def _run_ocr_model_server(
+        self,
+        image_path: str,
+        resolved_path,
+        generation_config=None,
+    ) -> ImageResult:
+        """Run OCR inference using the registered 'ocr' model via persistent server.
+
+        Args:
+            image_path: Original image path.
+            resolved_path: Validated, resolved Path object.
+            generation_config: Optional GenerationConfig.
+
+        Returns:
+            ImageResult with extracted text or error.
+        """
+        t_start = time.monotonic()
+        try:
+            client = self._get_http_client()
+            from app.ai.http_client import build_multimodal_user_message
+
+            multimodal_msg = build_multimodal_user_message(text=OCR_PROMPT, image_path=resolved_path)
+            temp = generation_config.temperature if generation_config and generation_config.temperature is not None else 0.0
+            max_tokens = generation_config.max_new_tokens if generation_config and generation_config.max_new_tokens is not None else 1024
+            stop_seqs = generation_config.stop_sequences if generation_config and generation_config.stop_sequences else None
+            req_timeout = generation_config.timeout if generation_config and generation_config.timeout is not None else 60.0
+
+            http_resp = client.chat_completion(
+                messages=[multimodal_msg],
+                model_role="ocr",
+                temperature=temp,
+                max_tokens=max_tokens,
+                stop=stop_seqs,
+                timeout=req_timeout,
+            )
+            elapsed = time.monotonic() - t_start
+
+            if http_resp.success and http_resp.text:
+                return ImageResult(
+                    success=True,
+                    text=http_resp.text.strip(),
+                    model_id=GLM_OCR_MODEL_ID,
+                    image_path=str(resolved_path),
+                    elapsed_seconds=elapsed,
+                    is_experimental=False,
+                )
+            else:
+                return ImageResult(
+                    success=False,
+                    model_id=GLM_OCR_MODEL_ID,
+                    image_path=str(resolved_path),
+                    error="OCR server returned no text.",
+                    elapsed_seconds=elapsed,
+                    is_experimental=False,
+                )
+        except Exception as exc:
+            elapsed = time.monotonic() - t_start
+            logger.error("OCR server inference failed for '%s': %s", image_path, exc)
+            return ImageResult(
+                success=False,
+                model_id=GLM_OCR_MODEL_ID,
+                image_path=str(resolved_path),
+                error=f"OCR server inference failed: {exc}",
+                elapsed_seconds=elapsed,
+                is_experimental=False,
+            )
+
     def extract_text(
         self,
         image_path: str,
         engine: str = "auto",
         generation_config=None,
+        use_server: bool = False,
     ) -> ImageResult:
         """Extract text from an image using a local OCR model.
+
+        When use_server=False (default), runs via the CLI RuntimeAdapter.
+        When use_server=True, routes via HttpModelClient to the persistent server for role 'ocr'.
 
         Args:
             image_path: Path to the image file.
             engine: OCR engine selection:
-                - "auto"     : GLM-OCR primary; DeepSeek-OCR fallback if GLM fails.
+                - "auto"     : GLM-OCR primary; DeepSeek-OCR fallback if GLM fails (CLI only).
                 - "glm"      : Force GLM-OCR only.
                 - "deepseek" : Force DeepSeek-OCR only (experimental).
             generation_config: Optional GenerationConfig.
+            use_server: If True, executes GLM-OCR via persistent server.
 
         Returns:
             ImageResult with extracted text, model used, and any error information.
@@ -166,6 +247,14 @@ class OCREngine:
             resolved = validate_image(image_path)
         except ImageValidationError as exc:
             return ImageResult(success=False, error=str(exc))
+
+        if use_server:
+            logger.info("OCR: executing via persistent server for role 'ocr'.")
+            return self._run_ocr_model_server(
+                image_path=image_path,
+                resolved_path=resolved,
+                generation_config=generation_config,
+            )
 
         engine = engine.lower().strip()
 

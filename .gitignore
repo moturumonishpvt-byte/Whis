@@ -8,6 +8,11 @@ __pycache__/
 .env
 .env.*
 !.env.example
+config/ui.yaml
+
+# User data
+data/whis_memory.db
+data/whis_memory.db-*
 
 # Logs
 logs/
@@ -37,3 +42,4 @@ dist/
 
 # Model weights
 *.gguf
+models/piper/

@@ -87,18 +87,26 @@ class Planner:
         memory_manager: Optional[Any] = None,
         max_steps: int = DEFAULT_MAX_PLAN_STEPS,
         model_router: Optional[ModelRouter] = None,
+        use_server: bool = False,
     ) -> None:
         self.inference_engine = inference_engine
         self.memory_manager = memory_manager
         self.model_router = model_router
+        self.use_server = use_server
         self.max_steps = max(1, min(max_steps, 15))
 
-    def create_plan(self, task: str, context: Optional[str] = None) -> Plan:
+    def create_plan(
+        self,
+        task: str,
+        context: Optional[str] = None,
+        use_server: Optional[bool] = None,
+    ) -> Plan:
         """Create a bounded execution plan for the given task.
 
         Args:
             task: Natural-language user prompt or instruction.
             context: Optional contextual information.
+            use_server: Optional override for persistent server mode during model planning.
 
         Returns:
             Plan containing structured steps.
@@ -111,6 +119,7 @@ class Planner:
             raise ValueError("Task cannot be empty.")
 
         task_clean = task.strip()
+        active_use_server = self.use_server if use_server is None else use_server
 
         # Step 1: Memory recall for relevant contextual hints
         recalled_context: List[str] = []
@@ -131,7 +140,7 @@ class Planner:
         # Step 2: Try deterministic / rule-based planning for common system and file tasks
         steps = self._plan_deterministic(task_clean)
         if not steps and (self.model_router is not None or self.inference_engine is not None):
-            steps = self._plan_with_model(task_clean, full_context)
+            steps = self._plan_with_model(task_clean, full_context, use_server=active_use_server)
 
         # Fallback to direct conversational response step if no tool needed
         if not steps:
@@ -383,7 +392,12 @@ class Planner:
 
         return steps
 
-    def _plan_with_model(self, task: str, context: str) -> List[PlanStep]:
+    def _plan_with_model(
+        self,
+        task: str,
+        context: str,
+        use_server: bool = False,
+    ) -> List[PlanStep]:
         """Fallback to InferenceEngine for open-ended tasks if available."""
         try:
             prompt = (
@@ -392,9 +406,17 @@ class Planner:
                 "Provide a single concise action to take."
             )
             if self.model_router is not None:
-                resp = self.model_router.ask_agent(prompt, capability="chat")
+                resp = self.model_router.ask_agent(
+                    prompt,
+                    capability="reasoning",
+                    use_server=use_server,
+                )
             else:
-                resp = self.inference_engine.ask(prompt)
+                resp = self.inference_engine.ask(
+                    prompt,
+                    capability="reasoning",
+                    use_server=use_server,
+                )
             if resp and getattr(resp, "text", None):
                 return [
                     PlanStep(

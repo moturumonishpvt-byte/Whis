@@ -10,10 +10,10 @@ def main():
     logger.info(f"Environment: {WHIS_ENV}")
     logger.info(f"Debug: {WHIS_DEBUG}")
     
-    print("WHIS is starting...")
-    print("WHIS is ready.")
-    
-    logger.info("WHIS is ready.")
+    from app.ui.window import MainWindow
+
+    logger.info("WHIS desktop interface is ready.")
+    MainWindow().run()
 
 if __name__ == "__main__":
     main()

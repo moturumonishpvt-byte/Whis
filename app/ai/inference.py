@@ -45,15 +45,40 @@ from app.ai.unload import UnloadManager
 from app.core.exceptions import WHISError
 
 logger = logging.getLogger(__name__)
+
+# Capability-to-server-role mapping for HttpModelClient (persistent server mode)
+CAPABILITY_SERVER_ROLE_MAP: Dict[str, str] = {
+    "chat": "assistant",
+    "text_generation": "assistant",
+    "conversation": "assistant",
+    "reasoning": "agentic",
+    "complex_reasoning": "agentic",
+    "code": "coding",
+    "coding": "coding",
+    "vision": "vision",
+    "ocr": "ocr",
+    "embedding": "embeddings",
+    "rerank": "reranker",
+}
 _THINKING_PREFIX = re.compile(
-    r"^\s*(?:\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
-    r"okay, let me (?:think|process|reason)|let['’]s (?:think|process|reason)|"
-    r"let me (?:think|process|reason)|"
-    r"the user (?:asks|greeted|requested)\b|as whis\b|"
-    r"i will (?:acknowledge|respond|answer)\b|"
-    r"first,? considering\b|we need to (?:answer|respond)\b)",
+    r"^\s*(?:"
+    r"\[start thinking\]|<think>|<analysis>|thinking process\s*:|"
+    r"okay,\s*(?:let me|let's)\s+(?:think|process|reason|see|check|look|tackle)\b|"
+    r"let me\s+(?:think|process|reason|see|check|look)\b|"
+    r"let's\s+(?:think|process|reason|see|check|look)\b|"
+    r"the user\s+(?:asks|asked|is asking|wants|wanted|greeted|requested)\b|"
+    r"the user['?]s\s+(?:current|latest|previous)\s+(?:query|message|question)\b|"
+    r"the current user message\b|"
+    r"the instructions?\s+(?:say|says|state|states|tell|tells)\b|"
+    r"the user wants me to\b|"
+    r"as whis\b|"
+    r"i will\s+(?:acknowledge|respond|answer)\b|"
+    r"first,?\s*considering\b|"
+    r"we need to\s+(?:answer|respond)\b"
+    r")",
     re.IGNORECASE,
 )
+
 _REASONING_CONTENT = re.compile(
     r"\b(?:reason(?:ing)?|thinking|the user|user query|prompt|let me|"
     r"we need to|considering)\b",
@@ -105,6 +130,17 @@ CAPABILITY_MODEL_MAP: Dict[str, str] = {
 }
 
 
+ROLE_TO_CLI_MODEL_MAP: Dict[str, str] = {
+    "assistant": "qwen3.5-4b",
+    "agentic": "lfm2.5-thinking-1.2b",
+    "coding": "lfm2.5-thinking-1.2b",
+    "vision": "qwen3-vl-4b",
+    "ocr": "glm-ocr",
+    "embeddings": "qwen3-embedding-4b",
+    "reranker": "qwen3.5-4b",
+}
+
+
 class InferenceError(WHISError):
     """Base exception for inference engine failures."""
 
@@ -133,7 +169,11 @@ def extract_final_answer(text: str) -> Optional[str]:
         return None
     thinking_ends = list(_THINKING_END.finditer(text))
     if thinking_ends:
-        return text[thinking_ends[-1].end():].strip() or None
+        ans = text[thinking_ends[-1].end():].strip()
+        if ans:
+            return ans
+    if "```" in text:
+        return text.strip()
     thinking_starts = list(
         re.finditer(r"\[start thinking\]|<think>|<analysis>", text, re.IGNORECASE)
     )
@@ -145,6 +185,26 @@ def extract_final_answer(text: str) -> Optional[str]:
         final_claims = list(_FINAL_ANSWER_CLAIM.finditer(text, start))
         if final_claims:
             return final_claims[-1].group(1).strip() or None
+
+        # Some local models place the actual answer inside their reasoning,
+        # e.g. "Binary search runs in O(log n) time."
+        quoted_answers = re.findall(
+            r'"([^"\\]{3,240})"',
+            text[start:],
+        )
+        for candidate in reversed(quoted_answers):
+            candidate = candidate.strip()
+            if (
+                candidate
+                and not _REASONING_CONTENT.search(candidate)
+                and not re.search(
+                    r'\b(?:user|instruction|prompt|context|system|assistant)\b',
+                    candidate,
+                    re.IGNORECASE,
+                )
+            ):
+                return candidate
+
         final_line = next(
             (line.strip() for line in reversed(text.splitlines()) if line.strip()),
             "",
@@ -201,6 +261,25 @@ def extract_final_answer(text: str) -> Optional[str]:
         final_claims = list(_FINAL_ANSWER_CLAIM.finditer(text))
         if final_claims:
             return final_claims[-1].group(1).strip() or None
+
+        # Plain self-talk can contain the final answer inside quotes.
+        quoted_answers = re.findall(
+            r'"([^"\\]{3,240})"',
+            text,
+        )
+        for candidate in reversed(quoted_answers):
+            candidate = candidate.strip()
+            if (
+                candidate
+                and not _REASONING_CONTENT.search(candidate)
+                and not re.search(
+                    r'\b(?:user|instruction|prompt|context|system|assistant)\b',
+                    candidate,
+                    re.IGNORECASE,
+                )
+            ):
+                return candidate
+
         final_line = next(
             (line.strip() for line in reversed(text.splitlines()) if line.strip()),
             "",
@@ -294,6 +373,7 @@ class InferenceEngine:
             if context_manager is not None
             else ContextManager(generation_tokens=generation_tokens)
         )
+        self._http_client = None
 
     # ------------------------------------------------------------------
     # Model selection
@@ -312,7 +392,21 @@ class InferenceEngine:
         3. DEFAULT_MODEL_ID fallback.
         """
         if explicit_model_id:
-            return explicit_model_id
+            # Map logical server roles to CLI model IDs if necessary
+            mapped = ROLE_TO_CLI_MODEL_MAP.get(explicit_model_id.lower().strip())
+            chosen = mapped if mapped else explicit_model_id
+            if self.loader.ram_manager is not None:
+                try:
+                    safety = self.loader.ram_manager.evaluate_safety(chosen)
+                    if safety.decision.value == "UNSAFE":
+                        logger.warning(
+                            "Model '%s' is UNSAFE under current RAM. Falling back to 'lfm2.5-thinking-1.2b'.",
+                            chosen,
+                        )
+                        return "lfm2.5-thinking-1.2b"
+                except Exception:
+                    pass
+            return chosen
         if capability:
             return CAPABILITY_MODEL_MAP.get(capability.lower(), DEFAULT_MODEL_ID)
         return DEFAULT_MODEL_ID
@@ -330,6 +424,7 @@ class InferenceEngine:
         config: Optional[GenerationConfig] = None,
         check_ram: bool = True,
         allow_warning: bool = True,
+        use_server: bool = False,
     ) -> InferenceResponse:
         """Run a full inference request through the local model subsystem.
 
@@ -348,6 +443,8 @@ class InferenceEngine:
             config: GenerationConfig for max_new_tokens, temperature, etc.
             check_ram: Whether to enforce RAM safety check before loading.
             allow_warning: Whether to allow RAM WARNING state at load time.
+            use_server: If True, executes via persistent llama-server HTTP endpoint
+                        managed by ModelManagerServerAdapter instead of CLI runtime.
 
         Returns:
             InferenceResponse with text, timing, and metadata.
@@ -358,6 +455,15 @@ class InferenceEngine:
         """
         if not prompt or not prompt.strip():
             raise ContextError("prompt must not be empty")
+
+        if use_server:
+            return self._generate_via_server(
+                prompt=prompt,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                capability=capability,
+                config=config,
+            )
 
         t_total_start = time.monotonic()
 
@@ -485,6 +591,7 @@ class InferenceEngine:
         system_prompt: Optional[str] = None,
         capability: Optional[str] = None,
         config: Optional[GenerationConfig] = None,
+        use_server: bool = False,
     ) -> InferenceResponse:
         """Convenience wrapper around generate() for simple question-answer requests.
 
@@ -494,6 +601,7 @@ class InferenceEngine:
             system_prompt: Optional system instruction.
             capability: Hint for deterministic model selection.
             config: GenerationConfig override.
+            use_server: If True, executes via persistent HTTP server.
 
         Returns:
             InferenceResponse with text and metadata.
@@ -504,6 +612,93 @@ class InferenceEngine:
             system_prompt=system_prompt,
             capability=capability,
             config=config,
+            use_server=use_server,
+        )
+
+    def _get_http_client(self):
+        """Lazy-instantiate HttpModelClient."""
+        if self._http_client is None:
+            from app.ai.http_client import HttpModelClient
+            self._http_client = HttpModelClient()
+        return self._http_client
+
+    def _map_to_server_role(self, model_id: Optional[str], capability: Optional[str]) -> str:
+        """Map model_id or capability to registered model_registry.json role key."""
+        if model_id:
+            # If caller passed a direct role key (e.g. "assistant", "coding")
+            cleaned = model_id.lower().strip()
+            if cleaned in {"assistant", "coding", "agentic", "vision", "ocr", "embeddings", "reranker"}:
+                return cleaned
+            # Map legacy CLI model names to server roles
+            if "coder" in cleaned or "coding" in cleaned:
+                return "coding"
+            if "thinking" in cleaned or "k2" in cleaned or "horizon" in cleaned:
+                return "agentic"
+            if "vl" in cleaned or "vision" in cleaned:
+                return "vision"
+            if "ocr" in cleaned:
+                return "ocr"
+            if "embed" in cleaned:
+                return "embeddings"
+            if "rerank" in cleaned:
+                return "reranker"
+            return "assistant"
+        if capability:
+            return CAPABILITY_SERVER_ROLE_MAP.get(capability.lower().strip(), "assistant")
+        return "assistant"
+
+    def _generate_via_server(
+        self,
+        prompt: str,
+        model_id: Optional[str],
+        system_prompt: Optional[str],
+        capability: Optional[str],
+        config: Optional[GenerationConfig],
+    ) -> InferenceResponse:
+        """Execute chat inference via persistent llama-server HTTP endpoint."""
+        t_start = time.monotonic()
+        server_role = self._map_to_server_role(model_id, capability)
+
+        messages = []
+        if system_prompt and system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": prompt.strip()})
+
+        temp = config.temperature if config and config.temperature is not None else 0.7
+        max_tokens = config.max_new_tokens if config and config.max_new_tokens is not None else 512
+        stop_seqs = config.stop_sequences if config and config.stop_sequences else None
+        timeout = config.timeout if config and config.timeout is not None else 60.0
+
+        client = self._get_http_client()
+        try:
+            http_resp = client.chat_completion(
+                messages=messages,
+                model_role=server_role,
+                temperature=temp,
+                max_tokens=max_tokens,
+                stop=stop_seqs,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            logger.error("HTTP server inference failed for role '%s': %s", server_role, exc)
+            raise InferenceError(
+                f"Server inference failed for model role '{server_role}': {exc}",
+                model_id=server_role,
+            ) from exc
+
+        elapsed = time.monotonic() - t_start
+        cleaned_text = extract_final_answer(http_resp.text) or http_resp.text.strip()
+
+        return InferenceResponse(
+            text=cleaned_text,
+            model_id=server_role,
+            success=True,
+            elapsed_seconds=elapsed,
+            load_seconds=0.0,
+            inference_seconds=http_resp.elapsed_seconds,
+            prompt_tokens_estimate=http_resp.prompt_tokens,
+            generated_tokens_estimate=http_resp.completion_tokens,
+            model_reused=True,
         )
 
     # ------------------------------------------------------------------
@@ -559,6 +754,18 @@ class InferenceEngine:
         except ModelDisabledError as exc:
             raise InferenceError(str(exc), model_id=target_model_id) from exc
         except InsufficientMemoryError as exc:
+            if target_model_id != "lfm2.5-thinking-1.2b":
+                logger.warning(
+                    "InsufficientMemoryError for '%s': %s. Retrying with fallback 'lfm2.5-thinking-1.2b'.",
+                    target_model_id,
+                    exc,
+                )
+                try:
+                    self.loader.load("lfm2.5-thinking-1.2b", check_ram=check_ram, allow_warning=allow_warning)
+                    load_seconds = time.monotonic() - t_load_start
+                    return load_seconds, False
+                except Exception:
+                    pass
             raise InferenceError(str(exc), model_id=target_model_id) from exc
         except ModelLoadError as exc:
             raise InferenceError(str(exc), model_id=target_model_id) from exc

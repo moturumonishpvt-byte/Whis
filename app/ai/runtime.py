@@ -100,7 +100,7 @@ class GenerationConfig:
 
     max_new_tokens: int = 512
     temperature: float = 0.8
-    timeout: float = 120.0  # seconds before generation is killed
+    timeout: float = 300.0  # seconds before generation is killed
     stop_sequences: Optional[List[str]] = None
     image_path: Optional[str] = None
     reasoning: Optional[bool] = None

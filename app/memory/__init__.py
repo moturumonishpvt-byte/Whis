@@ -4,8 +4,15 @@ from app.memory.embeddings import (
     DEFAULT_EMBEDDING_DIM,
     DEFAULT_EMBEDDING_MODEL_ID,
     EmbeddingProvider,
+    HttpEmbeddingProvider,
     LlamaCppEmbeddingEngine,
     MockEmbeddingProvider,
+)
+from app.memory.reranker import (
+    HttpRerankerClient,
+    RerankerError,
+    RerankResult,
+    RerankResponse,
 )
 from app.memory.exceptions import (
     DuplicateMemoryError,
@@ -28,6 +35,8 @@ __all__ = [
     "DuplicateMemoryError",
     "EmbeddingError",
     "EmbeddingProvider",
+    "HttpEmbeddingProvider",
+    "HttpRerankerClient",
     "InvalidCategoryError",
     "LlamaCppEmbeddingEngine",
     "MemoryCategory",
@@ -39,6 +48,9 @@ __all__ = [
     "MemorySearchResult",
     "MemoryStorage",
     "MockEmbeddingProvider",
+    "RerankerError",
+    "RerankResponse",
+    "RerankResult",
     "StorageError",
     "VectorStore",
     "VectorStoreError",

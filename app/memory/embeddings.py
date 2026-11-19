@@ -142,3 +142,120 @@ class LlamaCppEmbeddingEngine(EmbeddingProvider):
         if self.loader.is_loaded(self.model_id):
             logger.info("Unloading embedding model '%s'.", self.model_id)
             self.loader.unload()
+
+
+class HttpEmbeddingProvider(EmbeddingProvider):
+    """Generates embeddings using a persistent llama.cpp server via /v1/embeddings.
+
+    Resolves endpoint dynamically via ModelManagerServerAdapter using model role 'embeddings'.
+    """
+
+    def __init__(
+        self,
+        server_adapter=None,
+        model_role: str = "embeddings",
+        timeout: float = 60.0,
+    ) -> None:
+        if server_adapter is not None:
+            self.server_adapter = server_adapter
+        else:
+            from app.ai.server_adapter import ModelManagerServerAdapter
+            self.server_adapter = ModelManagerServerAdapter.get_instance()
+
+        self.model_role = model_role
+        self.timeout = timeout
+
+    def _resolve_endpoint(self) -> str:
+        """Resolve endpoint from ModelManagerServerAdapter."""
+        try:
+            return self.server_adapter.request(self.model_role, startup_timeout=self.timeout)
+        except Exception as exc:
+            raise EmbeddingError(
+                f"Cannot acquire HTTP server endpoint for embedding role '{self.model_role}': {exc}"
+            ) from exc
+
+    def embed(self, text: str) -> List[float]:
+        """Generate an embedding vector for a single text string."""
+        if not text or not text.strip():
+            raise EmbeddingError("Cannot embed empty or whitespace-only text.")
+
+        batch_result = self.embed_batch([text.strip()])
+        if not batch_result or not batch_result[0]:
+            raise EmbeddingError("Embedding server returned empty vector.")
+        return batch_result[0]
+
+    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        """Generate embeddings for a list of texts using the /v1/embeddings endpoint."""
+        if not texts:
+            return []
+
+        # Validate each text
+        for t in texts:
+            if not t or not str(t).strip():
+                raise EmbeddingError("Cannot embed empty or whitespace-only text in batch.")
+
+        import json
+        import urllib.error
+        import urllib.request
+
+        endpoint = self._resolve_endpoint()
+        payload = {
+            "model": self.model_role,
+            "input": [t.strip() for t in texts],
+        }
+        json_bytes = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=json_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise EmbeddingError(
+                f"HTTP {exc.code} from embedding server for role '{self.model_role}': {err_body or exc.reason}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise EmbeddingError(
+                f"Connection error reaching embedding server for role '{self.model_role}': {exc.reason}"
+            ) from exc
+        except TimeoutError as exc:
+            raise EmbeddingError(
+                f"Embedding request to '{self.model_role}' timed out after {self.timeout:.1f}s"
+            ) from exc
+        except Exception as exc:
+            raise EmbeddingError(
+                f"Unexpected error communicating with embedding server for role '{self.model_role}': {exc}"
+            ) from exc
+
+        try:
+            parsed = json.loads(body)
+        except Exception as exc:
+            raise EmbeddingError(f"Malformed JSON response from embedding server: {exc}") from exc
+
+        data = parsed.get("data")
+        if not data or not isinstance(data, list):
+            raise EmbeddingError(f"Embedding response missing 'data' list: {parsed}")
+
+        # Ensure sorted by index if present
+        data_sorted = sorted(data, key=lambda item: item.get("index", 0))
+        embeddings = []
+        for item in data_sorted:
+            vec = item.get("embedding")
+            if not vec or not isinstance(vec, list):
+                raise EmbeddingError("Embedding item missing 'embedding' vector.")
+            embeddings.append(vec)
+
+        return embeddings
+

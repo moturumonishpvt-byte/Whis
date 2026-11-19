@@ -23,13 +23,14 @@ class UISettings:
     tts_enabled: bool = False
     confirm_agent_actions: bool = True
     cloud_enabled: bool = True
+    use_server: bool = False
 
     def __post_init__(self) -> None:
         mode = self.routing_mode.strip().lower()
         if mode not in _ROUTING_MODES:
             raise ValueError(f"Unsupported routing mode: {self.routing_mode}")
         object.__setattr__(self, "routing_mode", mode)
-        for name in ("voice_enabled", "tts_enabled", "confirm_agent_actions", "cloud_enabled"):
+        for name in ("voice_enabled", "tts_enabled", "confirm_agent_actions", "cloud_enabled", "use_server"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
 

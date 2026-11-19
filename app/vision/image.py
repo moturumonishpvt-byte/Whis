@@ -91,11 +91,13 @@ def understand_image(
     runtime_adapter=None,
     model_registry=None,
     generation_config=None,
+    use_server: bool = False,
+    http_client=None,
 ) -> ImageResult:
-    """Run image understanding using Qwen3-VL-4B via RuntimeAdapter.
+    """Run image understanding using Qwen3-VL-4B via RuntimeAdapter or persistent server.
 
-    This delegates inference exclusively to RuntimeAdapter.generate().
-    No independent subprocess is created here.
+    When use_server=False (default), delegates inference exclusively to RuntimeAdapter.generate().
+    When use_server=True, routes via HttpModelClient to the persistent server for role 'vision'.
 
     The ONE-ACTIVE-MODEL rule must be respected by the caller (VisionEngine):
     any currently loaded model must be unloaded before this call if a
@@ -107,6 +109,8 @@ def understand_image(
         runtime_adapter: LlamaCppRuntime instance. If None, a default instance is created.
         model_registry: ModelRegistry instance. If None, a default instance is created.
         generation_config: Optional GenerationConfig for inference parameters.
+        use_server: If True, uses persistent llama-server HTTP endpoint for role 'vision'.
+        http_client: Optional HttpModelClient instance for testing / dependency injection.
 
     Returns:
         ImageResult with the model's response text, or error information.
@@ -118,6 +122,58 @@ def understand_image(
         resolved_image = validate_image(image_path)
     except ImageValidationError as exc:
         return ImageResult(success=False, error=str(exc))
+
+    if use_server:
+        t_start = time.monotonic()
+        try:
+            if http_client is None:
+                from app.ai.http_client import HttpModelClient
+                http_client = HttpModelClient()
+
+            from app.ai.http_client import build_multimodal_user_message
+
+            multimodal_msg = build_multimodal_user_message(text=prompt, image_path=resolved_image)
+            temp = generation_config.temperature if generation_config and generation_config.temperature is not None else 0.1
+            max_tokens = generation_config.max_new_tokens if generation_config and generation_config.max_new_tokens is not None else 512
+            stop_seqs = generation_config.stop_sequences if generation_config and generation_config.stop_sequences else None
+            req_timeout = generation_config.timeout if generation_config and generation_config.timeout is not None else 60.0
+
+            http_resp = http_client.chat_completion(
+                messages=[multimodal_msg],
+                model_role="vision",
+                temperature=temp,
+                max_tokens=max_tokens,
+                stop=stop_seqs,
+                timeout=req_timeout,
+            )
+            elapsed = time.monotonic() - t_start
+
+            if http_resp.success and http_resp.text:
+                return ImageResult(
+                    success=True,
+                    text=http_resp.text.strip(),
+                    model_id=VISION_MODEL_ID,
+                    image_path=str(resolved_image),
+                    elapsed_seconds=elapsed,
+                )
+            else:
+                return ImageResult(
+                    success=False,
+                    model_id=VISION_MODEL_ID,
+                    image_path=str(resolved_image),
+                    error="Vision server returned no text.",
+                    elapsed_seconds=elapsed,
+                )
+        except Exception as exc:
+            elapsed = time.monotonic() - t_start
+            logger.error("Vision server inference failed for '%s': %s", image_path, exc)
+            return ImageResult(
+                success=False,
+                model_id=VISION_MODEL_ID,
+                image_path=str(resolved_image),
+                error=f"Vision server inference failed: {exc}",
+                elapsed_seconds=elapsed,
+            )
 
     # Build prompt with image reference for multimodal style
     # Qwen3-VL uses <image> token in prompt; llama.cpp supports --image flag

@@ -1,0 +1,85 @@
+{
+  "name": "whis-agent",
+  "displayName": "WHIS Autonomous Agent",
+  "description": "WHIS autonomous software engineering agent for VSCodium/VS Code",
+  "version": "1.0.0",
+  "publisher": "whis-dev",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "whis-sidebar",
+          "title": "WHIS Agent",
+          "icon": "media/whis-logo.svg"
+        }
+      ]
+    },
+    "views": {
+      "whis-sidebar": [
+        {
+          "id": "whis-panel",
+          "name": "WHIS Agent",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "whis.openPanel",
+        "title": "WHIS: Open Agent Panel"
+      },
+      {
+        "command": "whis.submitTask",
+        "title": "WHIS: Submit Task"
+      },
+      {
+        "command": "whis.startServer",
+        "title": "WHIS: Start Backend Server"
+      },
+      {
+        "command": "whis.stopServer",
+        "title": "WHIS: Stop Backend Server"
+      }
+    ],
+    "configuration": {
+      "title": "WHIS Agent",
+      "properties": {
+        "whis.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:7878",
+          "description": "WHIS backend server URL"
+        },
+        "whis.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to Python executable (leave empty for auto-detect)"
+        },
+        "whis.autoStartServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto-start WHIS backend server on activation"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npx vsce package --no-yarn"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.80.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  }
+}

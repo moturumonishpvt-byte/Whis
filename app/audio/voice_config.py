@@ -1,4 +1,4 @@
-"""Configuration for local WHIS speech input and output."""
+﻿"""Configuration for local WHIS speech input and output."""
 
 from __future__ import annotations
 
@@ -25,7 +25,8 @@ class VoiceConfig:
     whisper_server_executable_path: PathSetting = (
         "runtime/whisper/whisper.cpp-1.9.4/build/bin/Release/whisper-server.exe"
     )
-    whisper_model_path: PathSetting = "models/whisper/ggml-base.en.bin"
+    whisper_model_path: PathSetting = "models/whisper/ggml-small.en.bin"
+    whisper_partial_model_path: Optional[PathSetting] = None
     whisper_threads: int = 4
     tts_provider: str = "piper"
     piper_python_executable_path: PathSetting = ".tts-venv/Scripts/python.exe"
@@ -91,3 +92,4 @@ class VoiceConfig:
     def resolve_path(self, value: PathSetting) -> Path:
         path = Path(value)
         return path if path.is_absolute() else PROJECT_ROOT / path
+

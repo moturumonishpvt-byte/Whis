@@ -107,12 +107,13 @@ class VisionEngine:
         runtime_adapter=None,
         model_registry=None,
         generation_config=None,
+        use_server: bool = False,
+        http_client=None,
     ) -> ImageResult:
         """Analyse an image using Qwen3-VL-4B.
 
-        Inference goes through RuntimeAdapter exclusively (ONE-ACTIVE-MODEL
-        rule must be satisfied by the caller before this call if a different
-        model is currently loaded).
+        Inference goes through RuntimeAdapter exclusively when use_server=False (default).
+        When use_server=True, delegates to HttpModelClient targeting the 'vision' server role.
 
         Args:
             image_path: Path to the image file to analyse.
@@ -120,17 +121,21 @@ class VisionEngine:
             runtime_adapter: Optional LlamaCppRuntime instance.
             model_registry: Optional ModelRegistry instance.
             generation_config: Optional GenerationConfig.
+            use_server: If True, executes via persistent llama-server.
+            http_client: Optional HttpModelClient instance.
 
         Returns:
             ImageResult with model response or error details.
         """
-        logger.debug("VisionEngine: understand_image called for '%s'.", image_path)
+        logger.debug("VisionEngine: understand_image called for '%s' (use_server=%s).", image_path, use_server)
         return understand_image(
             image_path=image_path,
             prompt=prompt,
             runtime_adapter=runtime_adapter,
             model_registry=model_registry,
             generation_config=generation_config,
+            use_server=use_server,
+            http_client=http_client,
         )
 
     def extract_text(
@@ -139,6 +144,9 @@ class VisionEngine:
         engine: str = "auto",
         runtime_adapter=None,
         model_registry=None,
+        generation_config=None,
+        use_server: bool = False,
+        http_client=None,
     ) -> ImageResult:
         """Extract text from an image using OCR.
 
@@ -152,6 +160,9 @@ class VisionEngine:
             engine: OCR engine selection ("auto", "glm", "deepseek").
             runtime_adapter: Optional RuntimeAdapter instance.
             model_registry: Optional ModelRegistry instance.
+            generation_config: Optional GenerationConfig.
+            use_server: If True, routes GLM-OCR via persistent server.
+            http_client: Optional HttpModelClient instance.
 
         Returns:
             ImageResult with extracted text or error details.
@@ -161,5 +172,11 @@ class VisionEngine:
         ocr = OCREngine(
             runtime_adapter=runtime_adapter,
             model_registry=model_registry,
+            http_client=http_client,
         )
-        return ocr.extract_text(image_path=image_path, engine=engine)
+        return ocr.extract_text(
+            image_path=image_path,
+            engine=engine,
+            generation_config=generation_config,
+            use_server=use_server,
+        )

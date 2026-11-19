@@ -4,6 +4,15 @@ from app.tools.applications import LaunchApplicationTool
 from app.tools.base import BaseTool, FunctionalTool, ToolRegistry, ToolResult
 from app.tools.browser import OpenURLTool
 from app.tools.command import ExecuteCommandTool
+from app.tools.engineering import (
+    EditFileTool,
+    FileMetadataTool,
+    GitTool,
+    SearchFilesTool,
+    SearchTextTool,
+    TerminalCommandTool,
+    TestRunnerTool,
+)
 from app.tools.files import (
     CreateDirectoryTool,
     DeleteFileTool,
@@ -36,6 +45,15 @@ def create_default_registry() -> ToolRegistry:
     registry.register(MoveFileTool())
     registry.register(DeleteFileTool())
 
+    # Engineering tools
+    registry.register(SearchFilesTool())
+    registry.register(SearchTextTool())
+    registry.register(EditFileTool())
+    registry.register(FileMetadataTool())
+    registry.register(TerminalCommandTool())
+    registry.register(GitTool())
+    registry.register(TestRunnerTool())
+
     # Application & Browser tools
     registry.register(LaunchApplicationTool())
     registry.register(OpenURLTool())
@@ -50,16 +68,23 @@ __all__ = [
     "BaseTool",
     "CreateDirectoryTool",
     "DeleteFileTool",
+    "EditFileTool",
     "ExecuteCommandTool",
+    "FileMetadataTool",
     "FunctionalTool",
     "GetCurrentTimeTool",
     "GetRunningApplicationsTool",
     "GetSystemInfoTool",
+    "GitTool",
     "LaunchApplicationTool",
     "ListFilesTool",
     "MoveFileTool",
     "OpenURLTool",
     "ReadFileTool",
+    "SearchFilesTool",
+    "SearchTextTool",
+    "TerminalCommandTool",
+    "TestRunnerTool",
     "ToolRegistry",
     "ToolResult",
     "WriteFileTool",

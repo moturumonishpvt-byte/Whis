@@ -17,7 +17,8 @@ from app.ui.facade import ChatReply, WHISApplication, sanitize_assistant_text
 from app.ui.settings import UISettings
 
 logger = logging.getLogger(__name__)
-_SPEECH_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+# Avoid treating numbered-list markers such as "1. " as sentence endings.
+_SPEECH_SENTENCE_BOUNDARY = re.compile(r"(?<!\d)(?<=[.!?])\s+")
 _NO_FINAL_ANSWER = "The model returned internal reasoning without a separate final answer."
 
 
@@ -376,9 +377,17 @@ class MainWindow:
                     if cancel_event.is_set():
                         self.activity_var.set("Listening canceled")
                     elif result.success and result.text:
-                        self.input_var.set(result.text)
+                        prompt = result.text.strip()
+                        self.input_var.set(prompt)
                         self.input.focus_set()
-                        self.activity_var.set(f"Final transcript with {result.backend}")
+                        self._finish_request(cancel_event)
+                        self.activity_var.set("Thinking...")
+                        self._start_request(
+                            prompt,
+                            use_agent=False,
+                            confirmed=False,
+                        )
+                        continue
                     else:
                         self.activity_var.set("Transcription unavailable")
                         detail = result.limitation or result.error or "No speech was recognized."

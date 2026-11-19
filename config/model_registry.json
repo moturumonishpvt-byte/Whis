@@ -1,0 +1,60 @@
+
+{
+  "version": "1.0",
+  "runtime": {
+    "engine": "llama.cpp",
+    "host": "127.0.0.1",
+    "device": "cpu",
+    "gpu_layers": 0,
+    "default_context": 2048,
+    "threads": 2,
+    "loading_strategy": "on_demand",
+    "max_heavy_models_loaded": 1
+  },
+  "models": {
+    "assistant": {
+      "name": "Qwen3.5-4B",
+      "path": "models/llama.cpp/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf",
+      "port": 9930,
+      "role": "primary_assistant"
+    },
+    "agentic": {
+      "name": "K2-Horizon-4B",
+      "path": "C:\\Users\\motur\\.cache\\huggingface\\hub\\models--IFM--K2-Horizon-3.7B-GGUF\\snapshots\\78a0635e8f19b880e468a2fc82923ee6c8a469e4\\K2-Horizon-4B-Q4_K_M.gguf",
+      "port": 9937,
+      "role": "agentic_reasoning"
+    },
+    "coding": {
+      "name": "Qwen2.5-Coder-1.5B-Instruct",
+      "path": "models/llama.cpp/qwen2.5-coder-1.5b/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+      "port": 9938,
+      "role": "code_generation"
+    },
+    "vision": {
+      "name": "Qwen3-VL-4B",
+      "path": "models/llama.cpp/qwen3-vl-4b/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+      "projector": "models/llama.cpp/qwen3-vl-4b/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
+      "port": 9934,
+      "role": "vision"
+    },
+    "ocr": {
+      "name": "GLM-OCR",
+      "path": "models/llama.cpp/glm-ocr/GLM-OCR-Q8_0.gguf",
+      "projector": "models/llama.cpp/glm-ocr/mmproj-GLM-OCR-Q8_0.gguf",
+      "port": 9935,
+      "role": "ocr"
+    },
+    "embeddings": {
+      "name": "Qwen3-Embedding-4B",
+      "path": "models/llama.cpp/qwen3-embedding-4b/Qwen3-Embedding-4B-Q4_K_M.gguf",
+      "port": 9933,
+      "role": "embeddings"
+    },
+    "reranker": {
+        "name": "BGE-Reranker-v2-M3",
+        "path": "C:\\Users\\motur\\.cache\\huggingface\\hub\\models--smarttasks--bge-reranker-v2-m3-GGUF\\snapshots\\fc50d873dcd84a7be9760cfecd31f513d5ebc436\\bge-reranker-v2-m3-Q4_K_M.gguf",
+        "port": 9932,
+        "role": "reranking"
+    }
+  }
+}
