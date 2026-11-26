@@ -84,8 +84,12 @@ export class AgentViewProvider implements vscode.WebviewViewProvider {
 
       case "getTask":
         try {
+          this._activeTaskId = message.taskId;
           const task = await this._client.getTask(message.taskId);
-          this.postMessage({ type: "taskData", task });
+          this.postMessage({ type: "taskUpdate", task });
+          if (!["Completed", "Failed", "Cancelled"].includes(task.state)) {
+            this.startPolling(message.taskId);
+          }
         } catch (err: any) {
           this.postMessage({ type: "error", message: err.message });
         }
@@ -161,14 +165,23 @@ export class AgentViewProvider implements vscode.WebviewViewProvider {
 
   public _sendInitContext(): void {
     const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    this.postMessage({ type: "initContext", workspace: ws });
+    this.postMessage({ type: "initContext", workspace: ws, activeTaskId: this._activeTaskId });
     this._client.getHealth().then(
       (h) => this.postMessage({ type: "healthStatus", ok: true, data: h }),
       (err) => this.postMessage({ type: "healthStatus", ok: false, error: err.message })
     );
+    if (this._activeTaskId) {
+      this._client
+        .getTask(this._activeTaskId)
+        .then((task) => {
+          this.postMessage({ type: "taskUpdate", task });
+        })
+        .catch(() => {});
+    }
   }
 
   public startPolling(taskId: string): void {
+    this._activeTaskId = taskId;
     if (this._pollTimer) {
       clearInterval(this._pollTimer);
     }
@@ -183,7 +196,7 @@ export class AgentViewProvider implements vscode.WebviewViewProvider {
       } catch (e) {
         // Ignore polling error
       }
-    }, 2000);
+    }, 1500);
   }
 
   private _getHtmlForWebview(): string {

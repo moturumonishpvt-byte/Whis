@@ -11,10 +11,13 @@ export interface TaskSummary {
 export interface TaskDetail extends TaskSummary {
   workspace: string;
   plan_json?: string;
+  plan?: any;
   checkpoint_ref?: string;
   updated_at: number;
   error?: string;
   report_json?: string;
+  report?: any;
+  events?: any[];
 }
 
 export class WhisClient {
@@ -79,8 +82,8 @@ export class WhisClient {
     });
   }
 
-  async getHealth(): Promise<{ status: string; version: string }> {
-    return this.request<{ status: string; version: string }>("GET", "/api/health");
+  async getHealth(): Promise<{ status: string; version: string; resources?: any }> {
+    return this.request<{ status: string; version: string; resources?: any }>("GET", "/api/health");
   }
 
   async submitTask(objective: string, workspace?: string): Promise<{ task_id: string; state: string }> {

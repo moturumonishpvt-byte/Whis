@@ -490,6 +490,7 @@ class AgentOrchestrator:
                 "title": defn.title,
                 "success": res.success,
                 "output": res.output_text,
+                "tools_executed": res.tools_executed,
                 "elapsed_seconds": res.elapsed_seconds,
             })
             if not res.success:

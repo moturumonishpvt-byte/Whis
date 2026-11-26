@@ -74,8 +74,12 @@ export class AgentPanel {
 
           case "getTask":
             try {
+              this._activeTaskId = message.taskId;
               const task = await this._client.getTask(message.taskId);
-              this._postMessage({ type: "taskData", task });
+              this._postMessage({ type: "taskUpdate", task });
+              if (!["Completed", "Failed", "Cancelled"].includes(task.state)) {
+                this._startPolling(message.taskId);
+              }
             } catch (err: any) {
               this._postMessage({ type: "error", message: err.message });
             }

@@ -249,7 +249,24 @@ class WHISRequestHandler(BaseHTTPRequestHandler):
     # ==================================================================
 
     def _handle_health(self) -> None:
-        self._send_json(200, {"status": "ok", "version": "1.0.0"})
+        resources = {}
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            disk = psutil.disk_usage(os.getcwd())
+            resources = {
+                "cpu_percent": psutil.cpu_percent(interval=None),
+                "ram_percent": mem.percent,
+                "ram_available_gb": round(mem.available / (1024**3), 2),
+                "disk_percent": disk.percent,
+            }
+        except Exception:
+            pass
+        self._send_json(200, {
+            "status": "ok",
+            "version": "1.0.0",
+            "resources": resources,
+        })
 
     # ------------------------------------------------------------------
     def _handle_list_tasks(self) -> None:
@@ -271,6 +288,7 @@ class WHISRequestHandler(BaseHTTPRequestHandler):
         if task is None:
             self._send_json(404, {"error": "Task not found"})
             return
+        task["events"] = self.server_state.store.list_task_events(task_id)
         self._send_json(200, task)
 
     # ------------------------------------------------------------------

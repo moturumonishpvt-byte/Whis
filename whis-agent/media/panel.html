@@ -9,202 +9,668 @@
       --bg: var(--vscode-editor-background, #1e1e1e);
       --fg: var(--vscode-editor-foreground, #d4d4d4);
       --card-bg: var(--vscode-sideBar-background, #252526);
+      --input-bg: var(--vscode-input-background, #1e1e1e);
       --accent: var(--vscode-button-background, #0e639c);
+      --accent-hover: var(--vscode-button-hoverBackground, #1177bb);
       --accent-fg: var(--vscode-button-foreground, #ffffff);
       --border: var(--vscode-widget-border, #3c3c3c);
       --success: #3fb950;
       --warning: #d29922;
       --error: #f85149;
-      --font-mono: var(--vscode-editor-font-family, monospace);
+      --info: #38bdf8;
+      --font-mono: var(--vscode-editor-font-family, Consolas, Monaco, "Courier New", monospace);
     }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
     body {
       background-color: var(--bg);
       color: var(--fg);
       font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-      margin: 0;
-      padding: 16px;
+      font-size: 13px;
+      line-height: 1.4;
+      padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 12px;
     }
+
+    /* Header */
     .header {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
+      flex-direction: column;
+      gap: 6px;
       border-bottom: 1px solid var(--border);
       padding-bottom: 8px;
     }
+
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .title {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
     .status-badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 12px;
+      font-size: 11px;
       padding: 2px 8px;
-      border-radius: 12px;
-      background: #333;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
     }
+
     .status-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--error);
     }
+
     .status-dot.online {
       background: var(--success);
+      box-shadow: 0 0 5px rgba(63, 185, 80, 0.5);
     }
+
+    /* Resource Strip */
+    .resource-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      background: rgba(0, 0, 0, 0.2);
+      padding: 3px 8px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      color: rgba(212, 212, 212, 0.7);
+    }
+
+    .resource-strip .divider {
+      opacity: 0.3;
+    }
+
+    /* Cards */
     .card {
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      opacity: 0.85;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
     textarea, input[type="text"] {
       width: 100%;
-      background: var(--bg);
+      background: var(--input-bg);
       color: var(--fg);
       border: 1px solid var(--border);
-      padding: 8px;
-      box-sizing: border-box;
+      padding: 6px 8px;
       border-radius: 4px;
       font-family: inherit;
+      font-size: 12px;
+      resize: vertical;
     }
+
+    textarea:focus, input[type="text"]:focus {
+      outline: 1px solid var(--accent);
+      border-color: var(--accent);
+    }
+
+    /* Buttons */
     button {
       background: var(--accent);
       color: var(--accent-fg);
-      border: none;
-      padding: 6px 12px;
+      border: 1px solid transparent;
+      padding: 5px 10px;
       border-radius: 4px;
       cursor: pointer;
       font-weight: 500;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.15s ease;
     }
+
+    button:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
     }
+
+    .btn-secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--fg);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .btn-warning {
+      background: #854d0e;
+      color: #fef08a;
+    }
+
+    .btn-danger {
+      background: #991b1b;
+      color: #fee2e2;
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: #b91c1c;
+    }
+
     .button-group {
       display: flex;
-      gap: 8px;
-      margin-top: 8px;
+      gap: 6px;
+      flex-wrap: wrap;
     }
+
+    /* State & Risk Banners */
     .state-banner {
-      padding: 8px 12px;
+      padding: 3px 8px;
       border-radius: 4px;
-      font-weight: bold;
+      font-weight: 600;
+      font-size: 10px;
       text-transform: uppercase;
-      font-size: 11px;
       letter-spacing: 0.5px;
-      margin-bottom: 8px;
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
     .state-Created, .state-Analyzing, .state-Planning, .state-Executing { background: #0c4a6e; color: #38bdf8; }
     .state-Completed { background: #064e3b; color: #34d399; }
     .state-Failed, .state-Cancelled { background: #4c0519; color: #fb7185; }
     .state-AwaitingApproval { background: #78350f; color: #fbbf24; }
     .state-Paused { background: #374151; color: #9ca3af; }
-    
+
     .approval-box {
       border: 1px solid var(--warning);
-      background: rgba(210, 153, 34, 0.1);
-      padding: 12px;
+      background: rgba(210, 153, 34, 0.12);
+      padding: 10px;
       border-radius: 4px;
-      margin-top: 8px;
-    }
-    .subtasks-list {
       display: flex;
       flex-direction: column;
       gap: 6px;
-      margin-top: 8px;
     }
-    .subtask-item {
+
+    /* Live Progress Bar Section */
+    .progress-section {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 8px;
-      background: var(--bg);
-      border-radius: 4px;
-      font-size: 13px;
-    }
-    .feed {
-      max-height: 150px;
-      overflow-y: auto;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      background: var(--bg);
+      flex-direction: column;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.15);
       padding: 8px;
       border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    .progress-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+    }
+
+    .progress-percent {
+      font-weight: 700;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--info);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 4px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0284c7, #38bdf8);
+      border-radius: 4px;
+      transition: width 0.4s ease-in-out, background 0.3s ease;
+    }
+
+    .progress-fill.completed {
+      background: linear-gradient(90deg, #16a34a, #4ade80);
+    }
+
+    .progress-fill.failed {
+      background: linear-gradient(90deg, #dc2626, #f87171);
+    }
+
+    .progress-fill.paused {
+      background: linear-gradient(90deg, #d97706, #fbbf24);
+    }
+
+    /* ETA Grid */
+    .eta-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 11px;
+      background: rgba(0, 0, 0, 0.1);
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+    }
+
+    .eta-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .eta-label {
+      opacity: 0.65;
+      font-size: 10px;
+    }
+
+    .eta-val {
+      font-weight: 600;
+    }
+
+    /* Subtask Counters */
+    .counter-row {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      font-size: 10px;
+      margin-top: 2px;
+    }
+
+    .chip {
+      padding: 2px 6px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      display: inline-flex;
+      gap: 3px;
+    }
+
+    .chip.total { color: var(--fg); }
+    .chip.completed { color: var(--success); }
+    .chip.running { color: var(--info); }
+    .chip.pending { color: rgba(212, 212, 212, 0.7); }
+    .chip.failed { color: var(--error); }
+
+    /* Collapsible Subtasks & Feed */
+    details {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.1);
+      overflow: hidden;
+    }
+
+    summary {
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      background: rgba(255, 255, 255, 0.03);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    summary:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .subtasks-list {
       display: flex;
       flex-direction: column;
       gap: 4px;
+      padding: 6px;
+      max-height: 200px;
+      overflow-y: auto;
     }
+
+    .subtask-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      background: var(--bg);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    .subtask-badge {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-weight: 600;
+    }
+    .badge-completed { background: rgba(63, 185, 80, 0.2); color: var(--success); }
+    .badge-running { background: rgba(56, 189, 248, 0.2); color: var(--info); animation: pulse 1.5s infinite; }
+    .badge-pending { background: rgba(255, 255, 255, 0.08); color: #9ca3af; }
+    .badge-failed { background: rgba(248, 81, 73, 0.2); color: var(--error); }
+    .badge-paused { background: rgba(210, 153, 34, 0.2); color: var(--warning); }
+
+    @keyframes pulse {
+      0% { opacity: 0.6; }
+      50% { opacity: 1; }
+      100% { opacity: 0.6; }
+    }
+
+    .feed {
+      max-height: 140px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      background: var(--bg);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
     .feed-item {
       border-left: 2px solid var(--accent);
       padding-left: 6px;
+      word-break: break-word;
+      line-height: 1.3;
+    }
+
+    .feed-time {
+      opacity: 0.5;
+      font-size: 9.5px;
+      margin-right: 4px;
+    }
+
+    .feed-event {
+      font-weight: 600;
+      color: var(--info);
+      margin-right: 4px;
+    }
+
+    /* Final Task Report Styles */
+    .report-box {
+      border: 1px solid rgba(63, 185, 80, 0.4);
+      background: rgba(63, 185, 80, 0.05);
+      border-radius: 4px;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+
+    .report-box.failed {
+      border-color: rgba(248, 81, 73, 0.4);
+      background: rgba(248, 81, 73, 0.05);
+    }
+
+    .report-box summary {
+      background: rgba(63, 185, 80, 0.12);
+      color: #34d399;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 10px;
+    }
+
+    .report-box.failed summary {
+      background: rgba(248, 81, 73, 0.12);
+      color: #f87171;
+    }
+
+    .report-content {
+      padding: 10px;
+      font-size: 12px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 380px;
+      overflow-y: auto;
+    }
+
+    .report-rendered-md {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-size: 12px;
+      overflow-x: auto;
+    }
+
+    .report-rendered-md h1 { font-size: 14px; margin-bottom: 6px; color: var(--fg); }
+    .report-rendered-md h2 { font-size: 13px; margin: 8px 0 4px 0; color: var(--info); border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+    .report-rendered-md h3 { font-size: 12px; margin: 6px 0 2px 0; }
+    .report-rendered-md ul { padding-left: 18px; margin: 4px 0; }
+    .report-rendered-md li { margin-bottom: 2px; }
+    .report-rendered-md code {
+      font-family: var(--font-mono);
+      background: rgba(255, 255, 255, 0.08);
+      padding: 1px 4px;
+      border-radius: 3px;
+      font-size: 11px;
+    }
+    .report-rendered-md pre {
+      background: rgba(0, 0, 0, 0.3);
+      padding: 6px 8px;
+      border-radius: 4px;
+      overflow-x: auto;
+      margin: 6px 0;
+    }
+    .report-rendered-md pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    .report-pill-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .report-pill {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      font-family: var(--font-mono);
     }
   </style>
 </head>
 <body>
 
+  <!-- Header -->
   <div class="header">
-    <div style="font-weight: bold; font-size: 16px;">WHIS AUTONOMOUS AGENT</div>
-    <div class="status-badge">
-      <div id="statusDot" class="status-dot"></div>
-      <span id="statusText">Checking...</span>
+    <div class="header-top">
+      <div class="title">
+        <span>⚡ WHIS AGENT</span>
+      </div>
+      <div class="status-badge">
+        <div id="statusDot" class="status-dot"></div>
+        <span id="statusText">Checking...</span>
+      </div>
+    </div>
+    <!-- Compact Resource Monitor -->
+    <div class="resource-strip">
+      <span id="resCpu">CPU: --%</span>
+      <span class="divider">•</span>
+      <span id="resRam">RAM: --% (-- GB free)</span>
+      <span class="divider">•</span>
+      <span id="resDisk">Disk: --%</span>
     </div>
   </div>
 
+  <!-- Task Submission Card -->
   <div class="card">
-    <div style="font-weight: bold; margin-bottom: 6px;">New Engineering Task</div>
+    <div class="card-title">
+      <span>New Engineering Task</span>
+      <button id="btnRefreshHistory" class="btn-secondary" style="padding: 2px 6px; font-size: 10px;">History</button>
+    </div>
     <textarea id="taskObjective" rows="3" placeholder="Describe the software engineering goal (e.g. Implement user login with JWT)"></textarea>
     <div class="button-group">
-      <button id="btnSubmit">Submit Task</button>
-      <button id="btnVoice" style="background: #374151;">🎤 Record Voice</button>
-      <button id="btnRefreshHistory" style="background: transparent; border: 1px solid var(--border);">History</button>
+      <button id="btnSubmit">🚀 Submit Task</button>
+      <button id="btnVoice" class="btn-secondary">🎤 Voice</button>
     </div>
   </div>
 
+  <!-- Active Task & Execution Monitor -->
   <div id="activeTaskCard" class="card" style="display: none;">
     <div style="display: flex; justify-content: space-between; align-items: center;">
       <span id="taskStateBadge" class="state-banner">IDLE</span>
       <span id="taskIdDisplay" style="font-family: var(--font-mono); font-size: 11px; opacity: 0.6;"></span>
     </div>
-    <div id="taskObjectiveDisplay" style="margin-bottom: 12px; font-weight: 500;"></div>
+    <div id="taskObjectiveDisplay" style="font-weight: 500; font-size: 12.5px;"></div>
 
-    <div id="approvalSection" class="approval-box" style="display: none;">
-      <div style="font-weight: bold; color: var(--warning);">⚠️ High-Risk Action Approval Required</div>
-      <p style="font-size: 12px; margin: 4px 0 8px 0;">This engineering plan requires destructive operations or commands that need user review.</p>
-      <div class="button-group">
-        <button id="btnApprove" style="background: var(--success); color: black;">Approve & Proceed</button>
-        <button id="btnReject" style="background: var(--error);">Reject & Cancel</button>
+    <!-- Live Progress Bar Section -->
+    <div class="progress-section">
+      <div class="progress-header">
+        <span id="progressStage" style="font-weight: 500; opacity: 0.9;">Initializing...</span>
+        <span id="progressPercent" class="progress-percent">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
       </div>
     </div>
 
-    <div style="margin-top: 8px;">
-      <div style="font-size: 12px; font-weight: bold; opacity: 0.8;">Subtasks & Plan</div>
-      <div id="subtasksList" class="subtasks-list"></div>
+    <!-- ETA & Timing Grid -->
+    <div class="eta-grid">
+      <div class="eta-item">
+        <span class="eta-label">Elapsed:</span>
+        <span id="etaElapsed" class="eta-val">0s</span>
+      </div>
+      <div class="eta-item">
+        <span class="eta-label">Remaining:</span>
+        <span id="etaRemaining" class="eta-val">Estimating...</span>
+      </div>
+      <div class="eta-item">
+        <span class="eta-label">Expected:</span>
+        <span id="etaExpected" class="eta-val">Estimating...</span>
+      </div>
+      <div class="eta-item">
+        <span class="eta-label">Est. Total:</span>
+        <span id="etaTotal" class="eta-val">Estimating...</span>
+      </div>
     </div>
 
-    <div style="margin-top: 12px;">
-      <div style="font-size: 12px; font-weight: bold; opacity: 0.8; margin-bottom: 4px;">Live Activity</div>
-      <div id="activityFeed" class="feed"></div>
+    <!-- Subtask Summary Counters -->
+    <div class="counter-row">
+      <span class="chip total" id="chipTotal">Total: 0</span>
+      <span class="chip completed" id="chipCompleted">Done: 0</span>
+      <span class="chip running" id="chipRunning">Run: 0</span>
+      <span class="chip pending" id="chipPending">Pend: 0</span>
+      <span class="chip failed" id="chipFailed">Fail: 0</span>
     </div>
 
-    <div class="button-group" style="margin-top: 12px;">
-      <button id="btnPause" style="background: #4b5563;">Pause</button>
-      <button id="btnResume" style="background: #4b5563; display: none;">Resume</button>
-      <button id="btnCancel" style="background: var(--error);">Cancel</button>
+    <!-- Approval Banner (Conditional) -->
+    <div id="approvalSection" class="approval-box" style="display: none;">
+      <div style="font-weight: bold; color: var(--warning); font-size: 12px;">⚠️ High-Risk Action Approval Required</div>
+      <p style="font-size: 11px; opacity: 0.85;">This plan contains sensitive modifications. Review before proceeding.</p>
+      <div class="button-group">
+        <button id="btnApprove" style="background: var(--success); color: black;">Approve & Proceed</button>
+        <button id="btnReject" class="btn-danger">Reject & Cancel</button>
+      </div>
+    </div>
+
+    <!-- Collapsible Subtasks & Plan List -->
+    <details id="detailsSubtasks" open>
+      <summary>
+        <span>Plan & Subtasks (<span id="subtasksSummaryCount">0</span>)</span>
+      </summary>
+      <div id="subtasksList" class="subtasks-list">
+        <div style="opacity: 0.5; font-size: 11px; padding: 4px;">No subtasks generated yet.</div>
+      </div>
+    </details>
+
+    <!-- Collapsible Live Activity Feed -->
+    <details id="detailsFeed" open>
+      <summary>
+        <span>Live Activity (<span id="feedCount">0</span>)</span>
+      </summary>
+      <div id="activityFeed" class="feed">
+        <div class="feed-item" style="opacity: 0.6;">Waiting for execution events...</div>
+      </div>
+    </details>
+
+    <!-- Final Task Report Section -->
+    <details id="detailsReport" class="report-box" style="display: none;" open>
+      <summary>
+        <span id="reportHeaderTitle">📋 FINAL TASK REPORT</span>
+        <button id="btnCopyReport" class="btn-secondary" style="padding: 1px 6px; font-size: 10px;">📋 Copy Report</button>
+      </summary>
+      <div class="report-content">
+        <div class="report-pill-row">
+          <span class="report-pill" id="reportPillStatus">Status: Completed</span>
+          <span class="report-pill" id="reportPillIntent">Intent: Implementation</span>
+          <span class="report-pill" id="reportPillSubtasks">Subtasks: 0</span>
+          <span class="report-pill" id="reportPillFiles">Files: 0</span>
+          <span class="report-pill" id="reportPillElapsed">Time: 0s</span>
+        </div>
+        <div id="reportLoadingIndicator" style="display: none; opacity: 0.7; font-size: 11px;">
+          ⏳ Retrieving final engineering report...
+        </div>
+        <div id="reportRenderedBody" class="report-rendered-md"></div>
+      </div>
+    </details>
+
+    <!-- Control Buttons -->
+    <div class="button-group" style="margin-top: 4px;">
+      <button id="btnPause" class="btn-secondary">⏸️ Pause</button>
+      <button id="btnResume" class="btn-secondary" style="display: none;">▶️ Resume</button>
+      <button id="btnCancel" class="btn-danger">⏹️ Cancel</button>
     </div>
   </div>
 
+  <!-- Task History Card -->
   <div id="historyCard" class="card" style="display: none;">
-    <div style="font-weight: bold; margin-bottom: 6px;">Previous Tasks</div>
+    <div class="card-title">Previous Tasks</div>
     <div id="historyList" style="display: flex; flex-direction: column; gap: 6px;"></div>
   </div>
 
   <script>
     const vscode = acquireVsCodeApi();
 
+    // DOM Elements
     const statusDot = document.getElementById('statusDot');
     const statusText = document.getElementById('statusText');
+    const resCpu = document.getElementById('resCpu');
+    const resRam = document.getElementById('resRam');
+    const resDisk = document.getElementById('resDisk');
+
     const btnSubmit = document.getElementById('btnSubmit');
     const btnVoice = document.getElementById('btnVoice');
     const taskObjective = document.getElementById('taskObjective');
@@ -213,9 +679,39 @@
     const taskStateBadge = document.getElementById('taskStateBadge');
     const taskIdDisplay = document.getElementById('taskIdDisplay');
     const taskObjectiveDisplay = document.getElementById('taskObjectiveDisplay');
+
+    const progressStage = document.getElementById('progressStage');
+    const progressPercent = document.getElementById('progressPercent');
+    const progressFill = document.getElementById('progressFill');
+
+    const etaElapsed = document.getElementById('etaElapsed');
+    const etaRemaining = document.getElementById('etaRemaining');
+    const etaExpected = document.getElementById('etaExpected');
+    const etaTotal = document.getElementById('etaTotal');
+
+    const chipTotal = document.getElementById('chipTotal');
+    const chipCompleted = document.getElementById('chipCompleted');
+    const chipRunning = document.getElementById('chipRunning');
+    const chipPending = document.getElementById('chipPending');
+    const chipFailed = document.getElementById('chipFailed');
+
+    const subtasksSummaryCount = document.getElementById('subtasksSummaryCount');
     const subtasksList = document.getElementById('subtasksList');
+    const feedCount = document.getElementById('feedCount');
     const activityFeed = document.getElementById('activityFeed');
     const approvalSection = document.getElementById('approvalSection');
+
+    // Final Report Elements
+    const detailsReport = document.getElementById('detailsReport');
+    const reportHeaderTitle = document.getElementById('reportHeaderTitle');
+    const btnCopyReport = document.getElementById('btnCopyReport');
+    const reportPillStatus = document.getElementById('reportPillStatus');
+    const reportPillIntent = document.getElementById('reportPillIntent');
+    const reportPillSubtasks = document.getElementById('reportPillSubtasks');
+    const reportPillFiles = document.getElementById('reportPillFiles');
+    const reportPillElapsed = document.getElementById('reportPillElapsed');
+    const reportLoadingIndicator = document.getElementById('reportLoadingIndicator');
+    const reportRenderedBody = document.getElementById('reportRenderedBody');
 
     const btnApprove = document.getElementById('btnApprove');
     const btnReject = document.getElementById('btnReject');
@@ -226,10 +722,33 @@
     const historyCard = document.getElementById('historyCard');
     const historyList = document.getElementById('historyList');
 
+    // State Variables
     let currentTaskId = null;
     let currentWorkspace = null;
+    let activeTaskData = null;
+    let timerInterval = null;
 
+    // Restore state from previous view session
+    const savedState = vscode.getState();
+    if (savedState) {
+      if (savedState.currentTaskId) currentTaskId = savedState.currentTaskId;
+      if (savedState.currentWorkspace) currentWorkspace = savedState.currentWorkspace;
+      if (savedState.taskObjective) taskObjective.value = savedState.taskObjective;
+      if (savedState.activeTaskData) {
+        renderTask(savedState.activeTaskData);
+      }
+    }
+
+    // Initial Health and Status Check
     vscode.postMessage({ command: 'checkHealth' });
+    setInterval(() => {
+      vscode.postMessage({ command: 'checkHealth' });
+    }, 5000);
+
+    // Save input on change
+    taskObjective.addEventListener('input', () => {
+      savePersistedState();
+    });
 
     btnSubmit.addEventListener('click', () => {
       const obj = taskObjective.value.trim();
@@ -266,19 +785,76 @@
       historyCard.style.display = historyCard.style.display === 'none' ? 'block' : 'none';
     });
 
+    btnCopyReport.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!activeTaskData) return;
+      let rawReport = '';
+      if (activeTaskData.report && activeTaskData.report.summary_md) {
+        rawReport = activeTaskData.report.summary_md;
+      } else if (activeTaskData.report_json) {
+        try {
+          const r = typeof activeTaskData.report_json === 'string' ? JSON.parse(activeTaskData.report_json) : activeTaskData.report_json;
+          rawReport = r.summary_md || JSON.stringify(r, null, 2);
+        } catch(err) {
+          rawReport = String(activeTaskData.report_json);
+        }
+      } else {
+        rawReport = reportRenderedBody.innerText || 'No report available.';
+      }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rawReport).then(() => {
+          btnCopyReport.textContent = '✅ Copied!';
+          setTimeout(() => { btnCopyReport.textContent = '📋 Copy Report'; }, 2000);
+        });
+      } else {
+        // Fallback for webview
+        const ta = document.createElement('textarea');
+        ta.value = rawReport;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        btnCopyReport.textContent = '✅ Copied!';
+        setTimeout(() => { btnCopyReport.textContent = '📋 Copy Report'; }, 2000);
+      }
+    });
+
+    function savePersistedState() {
+      vscode.setState({
+        currentTaskId,
+        currentWorkspace,
+        taskObjective: taskObjective.value,
+        activeTaskData
+      });
+    }
+
+    // Message Listener from Extension Host
     window.addEventListener('message', (event) => {
       const msg = event.data;
       switch (msg.type) {
         case 'initContext':
-          if (msg.workspace) {
-            currentWorkspace = msg.workspace;
+          if (msg.workspace) currentWorkspace = msg.workspace;
+          if (msg.activeTaskId && !currentTaskId) {
+            currentTaskId = msg.activeTaskId;
+            vscode.postMessage({ command: 'getTask', taskId: currentTaskId });
           }
+          savePersistedState();
           break;
 
         case 'healthStatus':
           if (msg.ok) {
             statusDot.classList.add('online');
-            statusText.textContent = 'Server Online';
+            statusText.textContent = 'Online';
+            if (msg.data && msg.data.resources) {
+              const res = msg.data.resources;
+              if (res.cpu_percent !== undefined) resCpu.textContent = `CPU: ${res.cpu_percent}%`;
+              if (res.ram_percent !== undefined) {
+                const avail = res.ram_available_gb !== undefined ? ` (${res.ram_available_gb} GB free)` : '';
+                resRam.textContent = `RAM: ${res.ram_percent}%${avail}`;
+              }
+              if (res.disk_percent !== undefined) resDisk.textContent = `Disk: ${res.disk_percent}%`;
+            }
           } else {
             statusDot.classList.remove('online');
             statusText.textContent = 'Offline';
@@ -287,18 +863,25 @@
 
         case 'taskCreated':
           currentTaskId = msg.taskId;
-          activeTaskCard.style.display = 'block';
-          taskIdDisplay.textContent = currentTaskId;
-          taskObjectiveDisplay.textContent = taskObjective.value || 'Active Task';
-          taskStateBadge.textContent = msg.state || 'Created';
-          taskStateBadge.className = 'state-banner state-' + (msg.state ? msg.state.replace(/\s+/g, '') : 'Created');
+          activeTaskData = {
+            task_id: msg.taskId,
+            objective: taskObjective.value || 'Autonomous Engineering Task',
+            state: msg.state || 'Created',
+            created_at: Date.now() / 1000,
+            events: [{ event_type: 'TASK_CREATED', message: 'Task submitted', timestamp: Date.now() / 1000 }]
+          };
           taskObjective.value = '';
-          subtasksList.innerHTML = '';
-          activityFeed.innerHTML = '<div class="feed-item">Task created: ' + currentTaskId + '</div>';
+          renderTask(activeTaskData);
+          savePersistedState();
           break;
 
+        case 'taskData':
         case 'taskUpdate':
-          renderTask(msg.task);
+          if (msg.task) {
+            activeTaskData = msg.task;
+            renderTask(activeTaskData);
+            savePersistedState();
+          }
           break;
 
         case 'taskList':
@@ -308,20 +891,53 @@
         case 'transcriptResult':
           if (msg.transcript) {
             taskObjective.value = msg.transcript;
+            savePersistedState();
           }
           break;
       }
     });
 
+    // Helper: normalize timestamp (converts milliseconds to seconds if needed)
+    function normalizeTimestamp(ts) {
+      if (!ts || isNaN(ts)) return 0;
+      const num = Number(ts);
+      // If timestamp is in milliseconds (> 1e11, e.g. 1795119494000), convert to seconds
+      if (num > 1e11) {
+        return num / 1000;
+      }
+      return num;
+    }
+
+    // Helper: format duration in human-readable form (e.g. 1m 24s)
+    function formatDuration(seconds) {
+      if (isNaN(seconds) || seconds < 0) return '0s';
+      const s = Math.floor(seconds);
+      const m = Math.floor(s / 60);
+      const remSec = s % 60;
+      if (m > 0) {
+        return `${m}m ${remSec}s`;
+      }
+      return `${remSec}s`;
+    }
+
+    // Helper: format timestamp into [HH:MM:SS]
+    function formatTime(timestamp) {
+      if (!timestamp) return '[--:--:--]';
+      const d = new Date(timestamp * 1000);
+      return `[${d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })}]`;
+    }
+
+    // Render Full Task View
     function renderTask(task) {
       if (!task) return;
       currentTaskId = task.task_id;
       activeTaskCard.style.display = 'block';
-      taskIdDisplay.textContent = task.task_id;
+      taskIdDisplay.textContent = task.task_id.substring(0, 8);
       taskObjectiveDisplay.textContent = task.objective;
       taskStateBadge.textContent = task.state;
       taskStateBadge.className = 'state-banner state-' + (task.state ? task.state.replace(/\s+/g, '') : 'Unknown');
 
+      // Controls State
       if (task.state === 'Awaiting Approval') {
         approvalSection.style.display = 'block';
       } else {
@@ -336,52 +952,462 @@
         btnResume.style.display = 'none';
       }
 
-      if (task.error && (!activityFeed.lastElementChild || !activityFeed.lastElementChild.textContent.includes(task.error))) {
-        const errDiv = document.createElement('div');
-        errDiv.className = 'feed-item';
-        errDiv.style.color = 'var(--error)';
-        errDiv.textContent = 'Error: ' + task.error;
-        activityFeed.appendChild(errDiv);
-      }
+      const isTerminal = ['Completed', 'Failed', 'Cancelled'].includes(task.state);
+      btnPause.disabled = isTerminal;
+      btnResume.disabled = isTerminal;
+      btnCancel.disabled = isTerminal;
 
+      // Parse Plan and Subtasks
+      let subtasks = [];
       if (task.plan_json) {
         try {
-          const plan = typeof task.plan_json === 'string' ? JSON.parse(task.plan_json) : task.plan_json;
-          if (plan && plan.subtasks) {
-            subtasksList.innerHTML = plan.subtasks.map(st => {
-              const status = (st.status || '').toUpperCase();
-              const icon = status === 'COMPLETED' ? '✅' : (status === 'FAILED' ? '❌' : (status === 'RUNNING' ? '🔄' : '⏳'));
-              return `
-                <div class="subtask-item">
-                  <span>${icon}</span>
-                  <span style="font-weight: 500;">${st.title || st.id}</span>
-                  <span style="opacity: 0.5; font-size: 11px; margin-left: auto;">[${st.assigned_specialist || 'general'}]</span>
-                </div>
-              `;
-            }).join('');
+          const parsed = typeof task.plan_json === 'string' ? JSON.parse(task.plan_json) : task.plan_json;
+          if (parsed && Array.isArray(parsed.subtasks)) {
+            subtasks = parsed.subtasks;
           }
         } catch(e) {
           console.error('Failed to parse plan_json:', e);
         }
+      } else if (task.plan && Array.isArray(task.plan.subtasks)) {
+        subtasks = task.plan.subtasks;
+      }
+
+      // Reconcile subtask statuses from events, report, or terminal task state if needed
+      const subtaskStatusMap = {};
+      if (task.events && Array.isArray(task.events)) {
+        task.events.forEach(ev => {
+          if (ev.event_type === 'SUBTASK_FINISH' && ev.subtask_id) {
+            subtaskStatusMap[ev.subtask_id] = (ev.status || 'COMPLETED').toUpperCase();
+          }
+        });
+      }
+      if (task.report && Array.isArray(task.report.subtasks)) {
+        task.report.subtasks.forEach(st => {
+          if (st.id && st.status) {
+            subtaskStatusMap[st.id] = st.status.toUpperCase();
+          }
+        });
+      }
+
+      subtasks.forEach(st => {
+        if (st.id && subtaskStatusMap[st.id]) {
+          st.status = subtaskStatusMap[st.id];
+        } else if (task.state === 'Completed' && (!st.status || st.status.toUpperCase() === 'PENDING')) {
+          st.status = 'COMPLETED';
+        }
+      });
+
+      // Calculate Subtask Statistics
+      const total = subtasks.length;
+      let completed = 0;
+      let running = 0;
+      let failed = 0;
+      let pending = 0;
+
+      subtasks.forEach(st => {
+        const s = (st.status || 'PENDING').toUpperCase();
+        if (s === 'COMPLETED') completed++;
+        else if (s === 'RUNNING') running++;
+        else if (s === 'FAILED') failed++;
+        else pending++;
+      });
+
+      // Update Subtask Counters
+      chipTotal.textContent = `Total: ${total}`;
+      chipCompleted.textContent = `Done: ${completed}`;
+      chipRunning.textContent = `Run: ${running}`;
+      chipPending.textContent = `Pend: ${pending}`;
+      chipFailed.textContent = `Fail: ${failed}`;
+      subtasksSummaryCount.textContent = total;
+
+      // Render Subtask List
+      if (total === 0) {
+        subtasksList.innerHTML = `<div style="opacity: 0.5; font-size: 11px; padding: 4px;">Planning execution steps...</div>`;
+      } else {
+        subtasksList.innerHTML = subtasks.map(st => {
+          const s = (st.status || 'PENDING').toUpperCase();
+          let icon = '⏳';
+          let badgeClass = 'badge-pending';
+          let badgeText = 'Pending';
+
+          if (s === 'COMPLETED') {
+            icon = '✅';
+            badgeClass = 'badge-completed';
+            badgeText = 'Completed';
+          } else if (s === 'RUNNING') {
+            icon = '🔄';
+            badgeClass = 'badge-running';
+            badgeText = 'Running';
+          } else if (s === 'FAILED') {
+            icon = '❌';
+            badgeClass = 'badge-failed';
+            badgeText = 'Failed';
+          } else if (s === 'PAUSED') {
+            icon = '⏸️';
+            badgeClass = 'badge-paused';
+            badgeText = 'Paused';
+          }
+
+          const specialist = st.assigned_specialist ? `[${st.assigned_specialist}]` : '';
+          return `
+            <div class="subtask-item">
+              <span class="subtask-badge ${badgeClass}">${icon} ${badgeText}</span>
+              <span style="font-weight: 500; flex: 1;">${st.title || st.id}</span>
+              <span style="opacity: 0.5; font-size: 10px;">${specialist}</span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // Calculate Real Overall Progress (0-100%)
+      let percent = 0;
+      let stageText = task.state;
+      let fillClass = 'progress-fill';
+
+      if (task.state === 'Completed') {
+        percent = 100;
+        stageText = 'Execution Completed';
+        fillClass += ' completed';
+      } else if (task.state === 'Failed') {
+        fillClass += ' failed';
+        stageText = 'Execution Failed';
+        percent = total > 0 ? Math.min(95, Math.round(15 + ((completed / total) * 80))) : 20;
+      } else if (task.state === 'Cancelled') {
+        fillClass += ' failed';
+        stageText = 'Execution Cancelled';
+        percent = total > 0 ? Math.min(95, Math.round(15 + ((completed / total) * 80))) : 20;
+      } else if (task.state === 'Paused') {
+        fillClass += ' paused';
+        stageText = 'Paused';
+        if (total > 0) {
+          const subtaskProgress = (completed + (running * 0.5)) / total;
+          percent = Math.min(95, Math.round(15 + (subtaskProgress * 80)));
+        } else {
+          percent = 15;
+        }
+      } else if (task.state === 'Awaiting Approval') {
+        fillClass += ' paused';
+        percent = 15;
+        stageText = 'Awaiting High-Risk Approval';
+      } else if (task.state === 'Created') {
+        percent = 0;
+        stageText = 'Task Initialized';
+      } else if (task.state === 'Analyzing') {
+        percent = 5;
+        stageText = 'Inspecting Workspace & Architecture';
+      } else if (task.state === 'Planning') {
+        percent = 10;
+        stageText = 'Synthesizing Implementation Plan';
+      } else if (task.state === 'Testing') {
+        percent = 88;
+        stageText = 'Running Test Suite';
+      } else if (task.state === 'Correcting') {
+        percent = 92;
+        stageText = 'Applying Error Corrections';
+      } else if (task.state === 'Executing') {
+        if (total > 0) {
+          const subtaskProgress = (completed + (running * 0.5)) / total;
+          percent = Math.min(95, Math.round(15 + (subtaskProgress * 80)));
+          stageText = `Executing (${completed} of ${total} subtasks)`;
+        } else {
+          percent = 15;
+          stageText = 'Starting Execution';
+        }
+      } else {
+        percent = 10;
+      }
+
+      progressPercent.textContent = `${percent}%`;
+      progressStage.textContent = stageText;
+      progressFill.style.width = `${percent}%`;
+      progressFill.className = fillClass;
+
+      // Update ETA and Timers
+      updateTiming(task, total, completed, running, pending);
+
+      // Render Live Activity Feed from Events
+      renderFeed(task);
+
+      // Render Final Report
+      renderReport(task);
+    }
+
+    // Timing & ETA Calculation
+    function updateTiming(task, total, completed, running, pending) {
+      if (!task || !task.created_at) return;
+
+      const createdSec = normalizeTimestamp(task.created_at);
+      const updatedSec = task.updated_at ? normalizeTimestamp(task.updated_at) : 0;
+      const isTerminal = ['Completed', 'Failed', 'Cancelled'].includes(task.state);
+
+      // Determine authoritative elapsed duration
+      let elapsed = 0;
+      if (task.report && task.report.elapsed_seconds !== undefined) {
+        elapsed = Number(task.report.elapsed_seconds);
+      } else if (isTerminal && updatedSec > createdSec) {
+        elapsed = updatedSec - createdSec;
+      } else {
+        const now = Date.now() / 1000;
+        elapsed = Math.max(0, now - createdSec);
+      }
+
+      etaElapsed.textContent = formatDuration(elapsed);
+
+      if (task.state === 'Completed') {
+        etaRemaining.textContent = '0s';
+        etaExpected.textContent = 'Completed';
+        etaTotal.textContent = formatDuration(elapsed);
+        return;
+      }
+
+      if (['Failed', 'Cancelled'].includes(task.state)) {
+        etaRemaining.textContent = 'Stopped';
+        etaExpected.textContent = 'Stopped';
+        etaTotal.textContent = formatDuration(elapsed);
+        return;
+      }
+
+      if (['Awaiting Approval', 'Paused'].includes(task.state)) {
+        etaRemaining.textContent = 'Paused';
+        etaExpected.textContent = 'Paused';
+        etaTotal.textContent = 'Paused';
+        return;
+      }
+
+      // Projection based on completed subtask timings
+      if (completed > 0 && total > 0) {
+        const effectiveCompleted = completed + (running * 0.5);
+        const avgDurationPerSubtask = elapsed / effectiveCompleted;
+        const remainingSubtasks = Math.max(0, pending + (running * 0.5));
+        const estRemainingSec = Math.max(5, Math.round(avgDurationPerSubtask * remainingSubtasks));
+        const estTotalSec = Math.round(elapsed + estRemainingSec);
+
+        const now = Date.now() / 1000;
+        const expectedTime = new Date((now + estRemainingSec) * 1000);
+        const expectedStr = expectedTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+        etaRemaining.textContent = `~${formatDuration(estRemainingSec)}`;
+        etaExpected.textContent = expectedStr;
+        etaTotal.textContent = `~${formatDuration(estTotalSec)}`;
+      } else {
+        etaRemaining.textContent = 'Estimating...';
+        etaExpected.textContent = 'Estimating...';
+        etaTotal.textContent = 'Estimating...';
       }
     }
 
-    function renderHistory(tasks) {
-      if (!tasks || !tasks.length) {
-        historyList.innerHTML = '<div style="font-size: 12px; opacity: 0.6;">No past tasks found.</div>';
+    // Live Activity Feed Renderer
+    function renderFeed(task) {
+      const feedItems = [];
+
+      if (task.events && Array.isArray(task.events)) {
+        task.events.forEach(ev => {
+          feedItems.push(`
+            <div class="feed-item">
+              <span class="feed-time">${formatTime(ev.timestamp)}</span>
+              <span class="feed-event">${ev.event_type || 'EVENT'}:</span>
+              <span>${ev.message || ''}</span>
+            </div>
+          `);
+        });
+      }
+
+      if (task.error) {
+        feedItems.push(`
+          <div class="feed-item" style="border-left-color: var(--error); color: var(--error);">
+            <span class="feed-time">${formatTime(task.updated_at || Date.now() / 1000)}</span>
+            <span class="feed-event">ERROR:</span>
+            <span>${task.error}</span>
+          </div>
+        `);
+      }
+
+      if (feedItems.length > 0) {
+        activityFeed.innerHTML = feedItems.join('');
+        feedCount.textContent = feedItems.length;
+        // Auto scroll to bottom
+        activityFeed.scrollTop = activityFeed.scrollHeight;
+      } else {
+        activityFeed.innerHTML = `<div class="feed-item" style="opacity: 0.6;">Awaiting execution events...</div>`;
+        feedCount.textContent = 0;
+      }
+    }
+
+    // Markdown Renderer Helper
+    function renderMarkdown(md) {
+      if (!md) return '';
+      // Escape basic HTML
+      let html = md
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+      // Code blocks ```...```
+      html = html.replace(/```(?:[a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g, (match, code) => {
+        return `<pre><code>${code.trim()}</code></pre>`;
+      });
+
+      // Inline code `...`
+      html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+      // Headers #, ##, ###
+      html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
+      html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
+      html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
+
+      // Bold & Italic
+      html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+      // Bullet points
+      html = html.replace(/^\s*-\s+(.*$)/gim, '<li>$1</li>');
+      html = html.replace(/(<li>[\s\S]*?<\/li>)/gm, '<ul>$1</ul>');
+      // Clean up consecutive </ul><ul>
+      html = html.replace(/<\/ul>\s*<ul>/g, '');
+
+      // Line breaks
+      html = html.replace(/\n\n/g, '<br/><br/>');
+      html = html.replace(/\n/g, '<br/>');
+
+      return html;
+    }
+
+    // Final Report Renderer
+    function renderReport(task) {
+      if (!task) {
+        detailsReport.style.display = 'none';
         return;
       }
-      historyList.innerHTML = tasks.slice(0, 5).map(t => `
-        <div style="background: var(--bg); padding: 6px; border-radius: 4px; font-size: 12px; cursor: pointer;" onclick="loadTask('${t.task_id}')">
+
+      const isTerminal = ['Completed', 'Failed', 'Cancelled'].includes(task.state);
+      if (!isTerminal) {
+        detailsReport.style.display = 'none';
+        return;
+      }
+
+      detailsReport.style.display = 'block';
+
+      if (task.state === 'Completed') {
+        detailsReport.className = 'report-box';
+        reportHeaderTitle.textContent = '📋 FINAL TASK REPORT';
+        reportPillStatus.textContent = 'Status: Completed';
+        reportPillStatus.style.color = 'var(--success)';
+      } else {
+        detailsReport.className = 'report-box failed';
+        reportHeaderTitle.textContent = `⚠️ TASK ${task.state.toUpperCase()} REPORT`;
+        reportPillStatus.textContent = `Status: ${task.state}`;
+        reportPillStatus.style.color = 'var(--error)';
+      }
+
+      // Extract report object
+      let reportObj = null;
+      if (task.report && typeof task.report === 'object') {
+        reportObj = task.report;
+      } else if (task.report_json) {
+        try {
+          reportObj = typeof task.report_json === 'string' ? JSON.parse(task.report_json) : task.report_json;
+        } catch(e) {
+          console.error('Failed to parse report_json:', e);
+        }
+      }
+
+      // Update pills
+      const intentVal = (reportObj && reportObj.intent) || (task.intent) || 'General';
+      reportPillIntent.textContent = `Intent: ${intentVal}`;
+
+      const subtasksCount = (reportObj && reportObj.subtasks_executed !== undefined)
+        ? reportObj.subtasks_executed
+        : (task.plan && task.plan.subtasks ? task.plan.subtasks.length : 0);
+      reportPillSubtasks.textContent = `Subtasks: ${subtasksCount}`;
+
+      const filesCount = (reportObj && Array.isArray(reportObj.files_created))
+        ? reportObj.files_created.length
+        : 0;
+      reportPillFiles.textContent = `Files: ${filesCount}`;
+
+      const createdSec = normalizeTimestamp(task.created_at);
+      const updatedSec = task.updated_at ? normalizeTimestamp(task.updated_at) : 0;
+      const elapsedSec = (reportObj && reportObj.elapsed_seconds !== undefined)
+        ? reportObj.elapsed_seconds
+        : ((task.state === 'Completed' || task.state === 'Failed' || task.state === 'Cancelled') && updatedSec > createdSec
+          ? (updatedSec - createdSec)
+          : (createdSec ? (Date.now() / 1000 - createdSec) : 0));
+      reportPillElapsed.textContent = `Time: ${formatDuration(elapsedSec)}`;
+
+      // Render Report Body
+      if (reportObj && reportObj.summary_md) {
+        reportLoadingIndicator.style.display = 'none';
+        reportRenderedBody.innerHTML = renderMarkdown(reportObj.summary_md);
+      } else if (reportObj) {
+        reportLoadingIndicator.style.display = 'none';
+        // Construct structured presentation from object fields
+        let customMd = `# Task Result: ${task.objective}\n\n`;
+        customMd += `**State**: ${task.state}  \n`;
+        if (task.error) customMd += `**Error**: ${task.error}  \n`;
+        customMd += `\n## Details\n\`\`\`json\n${JSON.stringify(reportObj, null, 2)}\n\`\`\``;
+        reportRenderedBody.innerHTML = renderMarkdown(customMd);
+      } else if (task.state === 'Completed') {
+        // Missing result diagnostic
+        reportLoadingIndicator.style.display = 'none';
+        reportRenderedBody.innerHTML = `
+          <div style="opacity: 0.8; color: var(--warning); padding: 6px;">
+            ⚠️ <strong>Notice:</strong> Task completed, but no detailed engineering report was stored in the task record.
+            <br/><br/>
+            Check the live activity feed above for execution events and output.
+          </div>
+        `;
+      } else {
+        // Failed / Cancelled without report
+        reportLoadingIndicator.style.display = 'none';
+        const errMsg = task.error || 'Execution stopped without a generated final report.';
+        reportRenderedBody.innerHTML = `
+          <div style="color: var(--error); padding: 6px;">
+            ❌ <strong>Task ${task.state}:</strong> ${errMsg}
+          </div>
+        `;
+      }
+    }
+
+    // Render Past History
+    function renderHistory(tasks) {
+      if (!tasks || !tasks.length) {
+        historyList.innerHTML = '<div style="font-size: 11px; opacity: 0.6; padding: 4px;">No past tasks found.</div>';
+        return;
+      }
+      historyList.innerHTML = tasks.slice(0, 6).map(t => `
+        <div style="background: var(--bg); padding: 6px 8px; border-radius: 4px; font-size: 11.5px; cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.05);" onclick="loadTask('${t.task_id}')">
           <div style="font-weight: 500;">${t.objective}</div>
-          <div style="font-size: 10px; opacity: 0.6;">${t.state} • ${new Date(t.created_at * 1000).toLocaleTimeString()}</div>
+          <div style="font-size: 10px; opacity: 0.6; margin-top: 2px;">${t.state} • ${new Date(t.created_at * 1000).toLocaleTimeString()}</div>
         </div>
       `).join('');
     }
 
     function loadTask(taskId) {
       vscode.postMessage({ command: 'getTask', taskId });
+      historyCard.style.display = 'none';
     }
+
+    // Live elapsed timer tick every second for active task
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      if (activeTaskData && !['Completed', 'Failed', 'Cancelled'].includes(activeTaskData.state)) {
+        let subtasks = [];
+        if (activeTaskData.plan_json) {
+          try {
+            const p = typeof activeTaskData.plan_json === 'string' ? JSON.parse(activeTaskData.plan_json) : activeTaskData.plan_json;
+            if (p && p.subtasks) subtasks = p.subtasks;
+          } catch(e) {}
+        }
+        let completed = 0, running = 0, pending = 0;
+        subtasks.forEach(st => {
+          const s = (st.status || 'PENDING').toUpperCase();
+          if (s === 'COMPLETED') completed++;
+          else if (s === 'RUNNING') running++;
+          else if (s === 'PENDING') pending++;
+        });
+        updateTiming(activeTaskData, subtasks.length, completed, running, pending);
+      }
+    }, 1000);
   </script>
 </body>
 </html>

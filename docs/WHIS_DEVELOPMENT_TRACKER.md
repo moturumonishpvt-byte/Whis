@@ -85,6 +85,37 @@
    - Verified end-to-end autonomous engineering loop (`scripts/run_e2e_acceptance.py`): workspace inspection → plan creation → backend specialist code generation (`whis_acceptance_test.py`) → unit test generation (`test_whis_acceptance.py`) → automated test execution with Python interpreter → transition to `Completed`.
    - Regression suite: **612/616 PASS** (100% preservation of passing tests; 0 regressions).
    - TypeScript extension compiled cleanly (`npm run compile`: exit code 0).
+6. **Prompt 5.1 (Complete VSCodium Extension UI Repair)**: **COMPLETE**.
+   - Repaired missing `WebviewViewProvider` registration for `whis-panel` in `whis-agent/src/extension.ts`.
+   - Replaced editor panel dependency with true sidebar view container.
+   - Fixed JavaScript syntax error in `whis-agent/media/panel.html`.
+   - Auto-injected active workspace root path on task submission.
+   - Verified with `tests/test_prompt_5_1_extension_ui.py` (**6/6 PASS**).
+7. **Prompt 5.2 (Intent-Aware Planning & Safe Execution)**: **COMPLETE**.
+   - Supported 6 fundamental engineering intent modes: `ANALYSIS_ONLY`, `IMPLEMENTATION`, `DEBUGGING`, `TESTING`, `REFACTORING`, `DOCUMENTATION`.
+   - Guaranteed zero file modifications and strict read-only execution for `ANALYSIS_ONLY` tasks.
+   - Verified with `tests/test_prompt_5_2_intent_planning.py` (**6/6 PASS**).
+8. **Prompt 5.3 (Live Execution Monitor, Progress Tracking & ETA)**: **COMPLETE**.
+   - Implemented real, mathematically weighted overall progress bar (0–100%) reflecting true execution stages (100% ONLY on Completed).
+   - Implemented live ETA calculations (elapsed time, remaining time, expected finish time, and estimated total) with graceful `"Estimating..."` fallback and paused state handling.
+   - Implemented subtask counters chip row (`Total: X | Done: C | Run: R | Pend: P | Fail: F`) and collapsible subtask execution list with status badges (`✅ Completed`, `🔄 Running`, `⏳ Pending`, `❌ Failed`, `⏸️ Paused`).
+   - Added dynamic subtask creation handling that updates total and pending counts without resetting completed subtask progress.
+   - Implemented live execution activity feed with `[HH:MM:SS]` timestamps and auto-scrolling.
+   - Added compact resource monitor strip (`CPU`, `RAM`, `Disk`) populated by `/api/health`.
+   - Integrated session persistence via `vscode.getState()` and `vscode.setState()` to survive sidebar view toggling.
+   - Verified with `tests/test_prompt_5_3_monitor.py` (**5/5 PASS**).
+9. **Prompt 5.4 (Final Task Output and Report Display)**: **COMPLETE**.
+   - Built rich report aggregation in `AutonomousEngineeringEngine` collecting subtasks, created/modified files, test outputs, specialist analysis outputs, and full markdown report.
+   - Built dedicated expandable `FINAL TASK REPORT` view in `panel.html` with markdown renderer, status chips, and one-click copy button.
+   - Wired history loading and session state persistence to guarantee report availability across sidebar reloads and restarts.
+   - Added clear diagnostic presentation for missing report vs failed execution.
+   - Verified with `tests/test_prompt_5_4_report.py` (**5/5 PASS**).
+10. **Prompt 5.5 (Final Report Quality and Execution State Consistency)**: **COMPLETE**.
+   - Enriched `ANALYSIS_ONLY` final reports with authentic inspected workspace profile data (languages, frameworks, build systems, entry points, directory structure, and read-only non-modification verification).
+   - Fixed subtask terminal status persistence in `engine.py` (`plan_dict=plan.to_dict()` on completion), ensuring all completed subtasks persist as `COMPLETED`.
+   - Fixed elapsed time calculation in `panel.html` using authoritative `report.elapsed_seconds` and `updated_at - created_at`, eliminating erroneous wall-clock minute inflation.
+   - Added timestamp normalization (`normalizeTimestamp`) for robust seconds/milliseconds handling.
+   - Verified with `tests/test_prompt_5_5_consistency.py` (**9/9 PASS**).
 
 ---
 
