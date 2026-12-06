@@ -259,6 +259,72 @@ class TestServerCommandConstruction(unittest.TestCase):
         )
 
 
+class TestExternalServerDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fake_exe = self.root / "llama-server.exe"
+        self.fake_exe.write_text("fake binary")
+        self.manager = ServerManager(executable_path=self.fake_exe, project_root=self.root)
+        self.entry = ModelEntry(
+            id="lfm230m",
+            name="LFM2.5-230M",
+            path=(self.root / "lfm.gguf").resolve(),
+            port=9939,
+            role="primary_conversation",
+        )
+        self.entry.path.write_text("dummy")
+        self.runtime = RuntimeSettings()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    @patch("core.model_manager.server_manager.ServerManager._health_is_ok", return_value=True)
+    @patch("core.model_manager.server_manager.ServerManager._find_listener_pid", return_value=11608)
+    @patch("core.model_manager.server_manager.psutil.Process")
+    def test_matching_external_230m_is_reused(self, mock_process, mock_pid, mock_health):
+        proc = mock_process.return_value
+        proc.exe.return_value = str(self.fake_exe)
+        proc.cmdline.return_value = [
+            str(self.fake_exe), "--model", str(self.entry.path),
+            "--host", "127.0.0.1", "--port", "9939",
+        ]
+        info = self.manager.discover_external_server(self.entry)
+        self.assertIsNotNone(info)
+        self.assertFalse(info.owned)
+        self.assertEqual(info.pid, 11608)
+        self.assertEqual(info.endpoint, "http://127.0.0.1:9939/v1/chat/completions")
+
+    @patch("core.model_manager.server_manager.ServerManager._health_is_ok", return_value=True)
+    @patch("core.model_manager.server_manager.ServerManager._find_listener_pid", return_value=18976)
+    @patch("core.model_manager.server_manager.psutil.Process")
+    def test_mismatched_external_coder_is_rejected(self, mock_process, mock_pid, mock_health):
+        proc = mock_process.return_value
+        proc.exe.return_value = str(self.fake_exe)
+        proc.cmdline.return_value = [
+            str(self.fake_exe), "--model", str(self.root / "qwen-coder-1.5b.gguf"),
+        ]
+        info = self.manager.discover_external_server(self.entry)
+        self.assertIsNone(info)
+
+    def test_external_is_never_stopped(self):
+        info = ServerProcessInfo(
+            model_id="lfm230m",
+            pid=11608,
+            process=None,
+            host="127.0.0.1",
+            port=9939,
+            endpoint="http://127.0.0.1:9939/v1/chat/completions",
+            command=[],
+            owned=False,
+        )
+        mock_process = MagicMock()
+        info.process = mock_process
+        info.owned = False
+        self.manager.stop_process(info)
+        mock_process.terminate.assert_not_called()
+
+
 class TestServerProcessAndHealthCheck(unittest.TestCase):
     """Test process startup, readiness health checks, and shutdown with mocking."""
 

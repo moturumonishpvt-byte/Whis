@@ -9,6 +9,7 @@ from app.core.permissions import PermissionDecision, PermissionLevel, Permission
 from app.tools import (
     BaseTool,
     CreateDirectoryTool,
+    CopyFileTool,
     DeleteFileTool,
     ExecuteCommandTool,
     FunctionalTool,
@@ -33,7 +34,7 @@ class TestToolsSubsystem(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_dir = Path(self.tmp_dir.name)
-        self.registry = create_default_registry()
+        self.registry = create_default_registry(workspace_root=self.test_dir)
 
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
@@ -173,6 +174,40 @@ class TestToolsSubsystem(unittest.TestCase):
         self.assertTrue(dst.exists())
         self.assertEqual(dst.read_text(encoding="utf-8"), "move me")
 
+    def test_copy_file_is_confirmed_and_verified(self) -> None:
+        src = self.test_dir / "copy-source.txt"
+        dst = self.test_dir / "copy-destination.txt"
+        src.write_text("copy me", encoding="utf-8")
+
+        blocked = self.registry.execute("copy_file", confirmed=False, source=str(src), destination=str(dst))
+        self.assertFalse(blocked.success)
+        self.assertTrue(blocked.requires_confirmation)
+        self.assertFalse(dst.exists())
+
+        result = self.registry.execute("copy_file", confirmed=True, source=str(src), destination=str(dst))
+        self.assertTrue(result.success)
+        self.assertTrue(dst.is_file())
+        self.assertEqual(dst.read_text(encoding="utf-8"), "copy me")
+
+    def test_workspace_escape_is_blocked(self) -> None:
+        registry = create_default_registry(workspace_root=self.test_dir)
+        outside = str(Path(self.test_dir.parent) / "whis-escape.txt")
+        result = registry.execute("read_file", path=outside)
+        self.assertFalse(result.success)
+        self.assertIn("escapes workspace", result.error)
+
+    def test_write_refuses_existing_destination_by_default(self) -> None:
+        target = self.test_dir / "existing.txt"
+        target.write_text("original", encoding="utf-8")
+        result = self.registry.execute(
+            "write_file",
+            confirmed=True,
+            path=str(target),
+            content="replacement",
+        )
+        self.assertFalse(result.success)
+        self.assertEqual(target.read_text(encoding="utf-8"), "original")
+
     def test_16_file_deletion_protection(self) -> None:
         """16. delete_file rejects directory targets (no recursive destructive deletion)."""
         sub = self.test_dir / "protected_dir"
@@ -180,7 +215,7 @@ class TestToolsSubsystem(unittest.TestCase):
 
         res = self.registry.execute("delete_file", confirmed=True, path=str(sub))
         self.assertFalse(res.success)
-        self.assertIn("directory", res.error)
+        self.assertIn("directory", res.error.lower())
         self.assertTrue(sub.exists())
 
     def test_17_file_deletion_success(self) -> None:

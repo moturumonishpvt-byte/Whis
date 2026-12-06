@@ -5,6 +5,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import logging
+import platform
+import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.permissions import PermissionDecision, PermissionLevel, PermissionManager
@@ -49,6 +52,18 @@ class BaseTool(ABC):
     name: str
     description: str
     permission_level: PermissionLevel = PermissionLevel.SAFE
+    input_schema: Dict[str, Any] = {}
+    output_schema: Dict[str, Any] = {}
+    timeout_seconds: float = 30.0
+    supported_operating_systems: tuple[str, ...] = ("Windows", "Linux", "Darwin")
+
+    def availability(self) -> Dict[str, Any]:
+        """Describe whether this tool is currently available."""
+        return {
+            "available": True,
+            "operating_system": platform.system(),
+            "supported_operating_systems": list(self.supported_operating_systems),
+        }
 
     @abstractmethod
     def execute(self, **kwargs: Any) -> ToolResult:
@@ -108,6 +123,13 @@ class ToolRegistry:
                 "name": t.name,
                 "description": t.description,
                 "permission_level": t.permission_level.value,
+                "input_schema": dict(getattr(t, "input_schema", {}) or {}),
+                "output_schema": dict(getattr(t, "output_schema", {}) or {}),
+                "timeout_seconds": getattr(t, "timeout_seconds", 30.0),
+                "supported_operating_systems": list(
+                    getattr(t, "supported_operating_systems", ("Windows", "Linux", "Darwin"))
+                ),
+                "availability": t.availability(),
             }
             for t in self._tools.values()
         ]

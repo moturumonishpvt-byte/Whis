@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 import logging
 from queue import Empty, Queue
 import re
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
+from tkinter import filedialog
 from typing import Callable, Optional
 
 from app.ai.router import RoutingPolicy
@@ -65,6 +66,7 @@ class MainWindow:
         self._workers: set[threading.Thread] = set()
         self._workers_lock = threading.Lock()
         self._memory_records: list[object] = []
+        self._attachment_path: Optional[str] = None
 
         self.root.title("WHIS")
         self.root.geometry("920x680")
@@ -139,24 +141,124 @@ class MainWindow:
         self.input = ttk.Entry(controls, textvariable=self.input_var)
         self.input.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.input.bind("<Return>", self._on_return)
+        self.model_mode_var = tk.StringVar(value="Auto")
+        model_mode_widget = ttk.Combobox(
+            controls,
+            textvariable=self.model_mode_var,
+            values=("Auto", "Manual"),
+            state="readonly",
+            width=8,
+        )
+        if hasattr(model_mode_widget, "grid") and hasattr(model_mode_widget, "tk"):
+            model_mode_widget.grid(row=0, column=1, padx=4)
+        if hasattr(self.model_mode_var, "trace_add"):
+            self.model_mode_var.trace_add("write", self._refresh_attachment_support)
+        try:
+            from app.ai.model_manager import ModelRegistry
+            registry = ModelRegistry()
+            model_choices = [
+                model.id
+                for model in registry.enabled_models()
+                if registry.resolve_model_path(model.id).is_file()
+            ]
+        except Exception:
+            model_choices = []
+        self.manual_model_var = tk.StringVar(
+            value=self.application.settings.manual_model_id
+            if getattr(self.application.settings, "manual_model_id", "")
+            else ("lfm2.5-230m" if "lfm2.5-230m" in model_choices else "")
+        )
+        manual_model_widget = ttk.Combobox(
+            controls,
+            textvariable=self.manual_model_var,
+            values=tuple(model_choices),
+            state="readonly",
+            width=18,
+        )
+        if hasattr(manual_model_widget, "grid") and hasattr(manual_model_widget, "tk"):
+            manual_model_widget.grid(row=0, column=2, padx=4)
+        if hasattr(self.manual_model_var, "trace_add"):
+            self.manual_model_var.trace_add("write", self._refresh_attachment_support)
         self.agent_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(controls, text="Agent", variable=self.agent_var).grid(
-            row=0, column=1, padx=4
+            row=0, column=3, padx=4
         )
+        self.attach_button = ttk.Button(
+            controls,
+            text="📎 Attach",
+            command=self._choose_attachment,
+            state="disabled",
+        )
+        self.attach_button.grid(row=0, column=4, padx=4)
         self.voice_button = ttk.Button(
             controls, text="🎤 Voice", command=self.start_voice_input
         )
-        self.voice_button.grid(row=0, column=2, padx=4)
+        self.voice_button.grid(row=0, column=5, padx=4)
         self.stop_button = ttk.Button(
             controls, text="Stop", command=self.cancel_request, state="disabled"
         )
-        self.stop_button.grid(row=0, column=3, padx=4)
+        self.stop_button.grid(row=0, column=6, padx=4)
         self.send_button = ttk.Button(controls, text="Send", command=self.send)
-        self.send_button.grid(row=0, column=4, padx=(4, 0))
+        self.send_button.grid(row=0, column=7, padx=(4, 0))
 
     def _on_return(self, _event: tk.Event) -> str:
         self.send()
         return "break"
+
+    def _choose_attachment(self) -> None:
+        model_id = self.manual_model_var.get().strip()
+        if self.model_mode_var.get() != "Manual" or not model_id:
+            messagebox.showwarning("WHIS", "Select a vision or OCR model in Manual mode first.")
+            return
+        try:
+            from app.ai.model_manager import ModelRegistry
+            model = ModelRegistry().get(model_id)
+            if "vision" not in model.capabilities and "ocr" not in model.capabilities:
+                messagebox.showwarning(
+                    "WHIS",
+                    f"{model.display_name} is text-only and does not support image attachments.",
+                )
+                return
+        except Exception as exc:
+            messagebox.showerror("WHIS", str(exc))
+            return
+        path = filedialog.askopenfilename(
+            title="Attach an image",
+            filetypes=[
+                ("Supported images", "*.bmp *.png *.jpg *.jpeg *.gif *.webp *.tiff"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        try:
+            from app.vision.image import validate_image
+            resolved = validate_image(path)
+            if resolved.stat().st_size > 20 * 1024 * 1024:
+                messagebox.showerror("WHIS", "Image exceeds the 20 MB size limit.")
+                return
+            self._attachment_path = str(resolved)
+            self.attach_button.configure(text="📎 Attached")
+        except Exception as exc:
+            messagebox.showerror("WHIS", str(exc))
+
+    def _refresh_attachment_support(self, *_args: object) -> None:
+        if self.model_mode_var.get() != "Manual":
+            self.attach_button.configure(state="disabled")
+            self._attachment_path = None
+            self.attach_button.configure(text="📎 Attach")
+            return
+        model_id = self.manual_model_var.get().strip()
+        try:
+            from app.ai.model_manager import ModelRegistry
+            model = ModelRegistry().get(model_id)
+            multimodal = "vision" in model.capabilities or "ocr" in model.capabilities
+            self.attach_button.configure(state="normal" if multimodal else "disabled")
+            if not multimodal:
+                self._attachment_path = None
+                self.attach_button.configure(text="📎 Attach")
+        except Exception:
+            self.attach_button.configure(state="disabled")
 
     def _append_conversation(self, text: str) -> None:
         self.conversation.configure(state="normal")
@@ -172,9 +274,49 @@ class MainWindow:
             return
         self.input_var.set("")
         self._append_conversation(f"You:\n{prompt}")
-        self._start_request(prompt, use_agent=self.agent_var.get(), confirmed=False)
+        manual_mode = self.model_mode_var.get() == "Manual"
+        manual_model_id = self.manual_model_var.get().strip()
+        if manual_mode and not manual_model_id:
+            self._append_conversation("WHIS:\nSelect a model before using Manual mode.")
+            return
+        if self._attachment_path and manual_mode:
+            try:
+                from app.ai.model_manager import ModelRegistry
+                model = ModelRegistry().get(manual_model_id)
+                if "vision" not in model.capabilities and "ocr" not in model.capabilities:
+                    self._append_conversation("WHIS:\nThe selected model is text-only; remove the attachment.")
+                    return
+            except Exception as exc:
+                self._append_conversation(f"WHIS:\nAttachment validation failed: {exc}")
+                return
+        if manual_model_id:
+            try:
+                current = self.application.settings
+                from dataclasses import replace
+                updated = replace(
+                    current,
+                    manual_model_id=manual_model_id,
+                )
+                self.application.settings_store.save(updated)
+                self.application.settings = updated
+            except Exception:
+                logger.exception("Failed to persist manual model selection.")
+        self._start_request(
+            prompt,
+            use_agent=self.agent_var.get(),
+            confirmed=False,
+            manual_mode=manual_mode,
+            manual_model_id=manual_model_id,
+        )
 
-    def _start_request(self, prompt: str, use_agent: bool, confirmed: bool) -> None:
+    def _start_request(
+        self,
+        prompt: str,
+        use_agent: bool,
+        confirmed: bool,
+        manual_mode: bool = False,
+        manual_model_id: str = "",
+    ) -> None:
         self._busy = True
         cancel_event = threading.Event()
         self._cancel_event = cancel_event
@@ -194,7 +336,50 @@ class MainWindow:
                         ),
                     )
                 else:
-                    reply = self.application.chat(prompt)
+                    if manual_mode and self._attachment_path:
+                        try:
+                            from app.vision import VisionEngine
+                            from app.ai.model_manager import ModelRegistry
+                            model = manual_model_id
+                            if "ocr" in ModelRegistry().get(model).capabilities:
+                                result = VisionEngine().extract_text(
+                                    self._attachment_path,
+                                    engine="glm",
+                                    use_server=self.application.settings.use_server,
+                                )
+                            else:
+                                result = VisionEngine().understand_image(
+                                    self._attachment_path,
+                                    prompt,
+                                    use_server=self.application.settings.use_server,
+                                )
+                            reply = ChatReply(
+                                text=result.text or result.error or "No image result was produced.",
+                                backend="local",
+                                model_id=model,
+                                elapsed_seconds=result.elapsed_seconds,
+                                success=result.success,
+                            )
+                        except Exception as exc:
+                            reply = ChatReply(
+                                text=f"Image inference failed: {exc}",
+                                backend="local",
+                                model_id=manual_model_id,
+                                elapsed_seconds=0,
+                                success=False,
+                            )
+                    else:
+                        if manual_mode:
+                            reply = self.application.chat(
+                                prompt,
+                                model_id=manual_model_id,
+                                manual_mode=True,
+                            )
+                        else:
+                            reply = self.application.chat(prompt)
+                    if manual_mode and self._attachment_path:
+                        self._attachment_path = None
+                        self.root.after(0, lambda: self.attach_button.configure(text="📎 Attach"))
                 self._events.put(("reply", (prompt, use_agent, reply, cancel_event)))
             except Exception:
                 logger.exception("WHIS request failed.")
@@ -377,17 +562,9 @@ class MainWindow:
                     if cancel_event.is_set():
                         self.activity_var.set("Listening canceled")
                     elif result.success and result.text:
-                        prompt = result.text.strip()
-                        self.input_var.set(prompt)
+                        self.input_var.set(result.text)
                         self.input.focus_set()
-                        self._finish_request(cancel_event)
-                        self.activity_var.set("Thinking...")
-                        self._start_request(
-                            prompt,
-                            use_agent=False,
-                            confirmed=False,
-                        )
-                        continue
+                        self.activity_var.set(f"Final transcript with {result.backend}")
                     else:
                         self.activity_var.set("Transcription unavailable")
                         detail = result.limitation or result.error or "No speech was recognized."
@@ -438,7 +615,7 @@ class MainWindow:
         cancel_event: threading.Event,
     ) -> None:
         clean_text = sanitize_assistant_text(reply.text)
-        if clean_text != reply.text:
+        if clean_text != getattr(reply, "text", None) and is_dataclass(reply):
             reply = replace(reply, text=clean_text)
         cancellation_requested = cancel_event.is_set()
         if cancellation_requested and not use_agent:

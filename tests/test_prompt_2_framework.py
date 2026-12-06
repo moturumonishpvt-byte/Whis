@@ -87,16 +87,23 @@ class TestEngineeringTools(unittest.TestCase):
 
     def test_terminal_command_success(self) -> None:
         tool = TerminalCommandTool(workspace_root=self.workspace)
-        res = tool.execute(command="Write-Output 'WHIS_TEST_OK'")
+        import sys
+        res = tool.execute(command=f'"{sys.executable}" -c "import sys; sys.stdout.write(\'12345\')"')
         self.assertTrue(res.success)
         self.assertEqual(res.output["returncode"], 0)
-        self.assertIn("WHIS_TEST_OK", res.output["stdout"])
+        self.assertIn("12345", res.output["stdout"])
 
     def test_terminal_dangerous_command_blocked(self) -> None:
         tool = TerminalCommandTool(workspace_root=self.workspace)
         res = tool.execute(command="rm -rf /")
         self.assertFalse(res.success)
         self.assertIn("blocked", res.error.lower())
+
+    def test_automatic_git_checkpoint_is_disabled(self) -> None:
+        tool = GitTool(workspace_root=self.workspace)
+        res = tool.execute(action="checkpoint", message="automatic")
+        self.assertFalse(res.success)
+        self.assertIn("disabled", res.error.lower())
 
 
 class TestMCPIntegration(unittest.TestCase):
@@ -157,6 +164,23 @@ class TestSpecialistAgentFramework(unittest.TestCase):
         self.assertTrue(res.success)
         self.assertEqual(res.domain, EngineeringDomain.TESTING_QA)
         self.assertIn("def add", res.output_text)
+
+    def test_specialist_rejects_absolute_model_generated_path(self) -> None:
+        mock_router = MagicMock()
+        mock_router.route.return_value = MagicMock(
+            success=True,
+            text="### C:/temp/outside.py\n```python\nprint('blocked')\n```",
+        )
+        with tempfile.TemporaryDirectory() as workspace:
+            registry = ToolRegistry()
+            specialist = SpecialistAgent(
+                definition=SPECIALIST_REGISTRY[EngineeringDomain.BACKEND],
+                tool_registry=registry,
+                model_router=mock_router,
+                workspace_root=workspace,
+            )
+            res = specialist.execute_task("Write a file")
+            self.assertTrue(any("absolute" in error.lower() or "escaped" in error.lower() for error in res.errors))
 
     def test_orchestrator_selects_specialists(self) -> None:
         registry = ToolRegistry()

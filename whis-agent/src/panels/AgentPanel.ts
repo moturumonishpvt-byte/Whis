@@ -62,7 +62,12 @@ export class AgentPanel {
           case "submitTask":
             try {
               const workspace = message.workspace || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-              const res = await this._client.submitTask(message.objective, workspace);
+              const res = await this._client.submitTask(
+                message.objective,
+                workspace,
+                message.mode,
+                message.modelId,
+              );
               this._activeTaskId = res.task_id;
               this._postMessage({ type: "taskCreated", taskId: res.task_id, state: res.state });
               this._startPolling(res.task_id);
@@ -142,6 +147,14 @@ export class AgentPanel {
               this._postMessage({ type: "transcriptResult", transcript: tr.transcript });
             } catch (err: any) {
               this._postMessage({ type: "transcriptResult", error: err.message });
+            }
+            break;
+          case "getModels":
+            try {
+              const catalog = await this._client.getModels();
+              this._postMessage({ type: "modelList", ...catalog });
+            } catch (err: any) {
+              this._postMessage({ type: "modelList", models: [], error: err.message });
             }
             break;
         }

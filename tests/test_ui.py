@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.ai.cloud import NullCloudAdapter
+from app.ai.inference import GenerationConfig
 from app.ai.router import RouteDecision, RouterResponse, RoutingPolicy
 from app.audio.speech_to_text import SpeechResult
 from app.agents.planner import ActionType, Plan, PlanStep
@@ -410,15 +411,14 @@ class TestDesktopUI(unittest.TestCase):
             reply = app.chat("hello")
 
         self.assertEqual(reply.backend, "local")
-        router.route.assert_called_once_with(
-            "hello",
-            system_prompt=(
-                "You are WHIS, a concise and helpful assistant. "
-                "Give the user the answer directly without exposing internal reasoning."
-            ),
-            capability="chat",
-            policy=RoutingPolicy.PRIVATE,
-        )
+        router.route.assert_called_once()
+        call_args = router.route.call_args
+        self.assertEqual(call_args.args[0], "hello")
+        self.assertEqual(call_args.kwargs["capability"], "chat")
+        self.assertEqual(call_args.kwargs["policy"], RoutingPolicy.PRIVATE)
+        self.assertFalse(call_args.kwargs["config"].reasoning)
+        self.assertFalse(call_args.kwargs["use_server"])
+        self.assertIn("Respond to the current user message directly", call_args.kwargs["system_prompt"])
 
     def test_error_is_rendered_without_exception_details(self) -> None:
         self.application.chat.side_effect = RuntimeError("private backend detail")
@@ -438,6 +438,7 @@ class TestDesktopUI(unittest.TestCase):
             store = UISettingsStore(Path(temp_dir) / "config" / "ui.yaml")
             settings = UISettings(
                 routing_mode="private",
+                manual_model_id="lfm2.5-350m",
                 voice_enabled=False,
                 tts_enabled=True,
                 confirm_agent_actions=False,

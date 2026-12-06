@@ -371,6 +371,101 @@ class TestRouterCloudAvailability(unittest.TestCase):
 
 
 class TestRoutingModesAndCapabilities(unittest.TestCase):
+    def test_strict_manual_never_falls_back(self) -> None:
+        engine = _mock_engine(fail=True)
+        router = ModelRouter(inference_engine=engine)
+        with self.assertRaises(RouterError) as ctx:
+            router.route(
+                "Hello",
+                model_id="lfm2.5-230m",
+                strict_manual=True,
+            )
+        self.assertIn("does not fall back", str(ctx.exception).lower())
+        self.assertEqual(engine.generate.call_count, 1)
+        self.assertEqual(
+            engine.generate.call_args.kwargs["model_id"],
+            "lfm2.5-230m",
+        )
+    def test_quality_failure_reasons_are_observable(self) -> None:
+        from app.ai.router import quality_failure_reason
+        self.assertEqual(quality_failure_reason(""), "empty_output")
+        self.assertEqual(
+            quality_failure_reason("<think> hidden reasoning"),
+            "leaked_reasoning",
+        )
+        self.assertEqual(
+            quality_failure_reason("same " * 20),
+            "repetitive_output",
+        )
+
+    def test_normal_response_does_not_escalate(self) -> None:
+        from app.ai.router import quality_failure_reason
+        self.assertIsNone(
+            quality_failure_reason(
+                "A process is an independent program instance that has its own memory and resources."
+            )
+        )
+
+    def test_fallback_chain_has_no_duplicates_or_primary_retry(self) -> None:
+        engine = _mock_engine(fail=True)
+        router = ModelRouter(inference_engine=engine, policy=RoutingPolicy.LOCAL)
+        try:
+            router.route("Hello", model_id="lfm2.5-230m")
+        except RouterError:
+            pass
+        attempted = [
+            call.kwargs["model_id"]
+            for call in engine.generate.call_args_list
+        ]
+        self.assertEqual(len(attempted), len(set(attempted)))
+        self.assertNotEqual(attempted[0], attempted[-1] if len(attempted) == 1 else attempted[1])
+
+    def test_educational_questions_are_not_engineering_tasks(self) -> None:
+        from app.ai.router import classify_request
+        for prompt in (
+            "What is authentication?",
+            "Explain authentication in Python.",
+            "What is multiprocessing?",
+            "Explain inheritance in Python.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertNotEqual(
+                    classify_request(prompt)["level"],
+                    "specialized",
+                )
+
+    def test_workspace_analysis_and_modification_dispatch_to_engineering(self) -> None:
+        from app.ai.router import classify_request
+        self.assertEqual(
+            classify_request("Analyze this workspace and identify its modules")["level"],
+            "specialized",
+        )
+        self.assertEqual(
+            classify_request("Fix the authentication module")["level"],
+            "specialized",
+        )
+
+    def test_primary_brain_tier_routing(self) -> None:
+        engine = _mock_engine()
+        router = ModelRouter(inference_engine=engine, policy=RoutingPolicy.LOCAL)
+
+        for prompt in ("Hi", "Good morning", "Thank you"):
+            engine.reset_mock()
+            response = router.route(prompt)
+            self.assertEqual(engine.generate.call_args.kwargs["model_id"], "lfm2.5-230m")
+
+        router.route("Define recursion")
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "lfm2.5-350m")
+
+        router.route("Explain the difference between multiprocessing and multithreading")
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "qwen3-0.6b")
+
+    def test_explicit_model_override_is_preserved(self) -> None:
+        engine = _mock_engine()
+        router = ModelRouter(inference_engine=engine, policy=RoutingPolicy.LOCAL)
+        router.route("Hi", model_id="qwen3-coder-30b")
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "qwen3-coder-30b")
+
     def test_auto_routes_simple_questions_to_lfm_without_changing_capability_map(self) -> None:
         for prompt in (
             "What is 2+2? Answer with only the final answer.",
@@ -384,16 +479,21 @@ class TestRoutingModesAndCapabilities(unittest.TestCase):
 
                 router.route(prompt, capability="chat")
 
+                expected = "lfm2.5-230m" if prompt in ("Hello!", "Say hello") else "lfm2.5-350m"
                 self.assertEqual(
                     engine.generate.call_args.kwargs["model_id"],
-                    "lfm2.5-thinking-1.2b",
+                    expected,
                 )
-                config = engine.generate.call_args.kwargs["config"]
-                self.assertEqual(config.max_new_tokens, 256)
+                config = engine.generate.call_args.kwargs.get("config")
+                self.assertIsNotNone(config)
+                self.assertEqual(
+                    config.max_new_tokens,
+                    128 if expected == "lfm2.5-230m" else 256,
+                )
                 self.assertFalse(config.reasoning)
                 self.assertEqual(config.reasoning_budget, 0)
 
-        self.assertEqual(resolve_capability("chat")[0], "qwen3.5-4b")
+        self.assertEqual(resolve_capability("chat")[0], "lfm2.5-230m")
 
     def test_auto_keeps_complex_requests_on_qwen(self) -> None:
         engine = _mock_engine()
@@ -412,8 +512,8 @@ class TestRoutingModesAndCapabilities(unittest.TestCase):
 
     def test_capability_mapping_selects_expected_local_models(self) -> None:
         expected = {
-            "chat": "qwen3.5-4b",
-            "conversation": "qwen3.5-4b",
+            "chat": "lfm2.5-230m",
+            "conversation": "lfm2.5-230m",
             "fast_reasoning": "lfm2.5-thinking-1.2b",
             "code": "qwen3-coder-30b",
             "coding": "qwen3-coder-30b",
@@ -455,7 +555,7 @@ class TestRoutingModesAndCapabilities(unittest.TestCase):
         router = ModelRouter(inference_engine=engine, cloud_adapter=cloud)
         fast_response = router.route("quick", policy=RoutingPolicy.FAST)
         self.assertEqual(fast_response.decision.policy, RoutingPolicy.FAST)
-        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "lfm2.5-thinking-1.2b")
+        self.assertEqual(engine.generate.call_args.kwargs["model_id"], "lfm2.5-230m")
         self.assertEqual(engine.generate.call_count, 1)
 
         agent_response = router.ask_agent("reason", capability="complex_reasoning")
@@ -484,7 +584,7 @@ class TestRoutingModesAndCapabilities(unittest.TestCase):
         self.assertEqual(local_response.decision.backend, "local")
         self.assertEqual(
             local_router.engine.generate.call_args.kwargs["model_id"],
-            "qwen3.5-4b",
+            "lfm2.5-230m",
         )
 
     def test_agent_complex_reasoning_falls_back_locally_on_cloud_failure(self) -> None:

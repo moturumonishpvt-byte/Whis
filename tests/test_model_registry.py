@@ -30,11 +30,14 @@ class TestModelRegistry(unittest.TestCase):
     def test_02_all_seven_models_are_registered(self) -> None:
         """2. Exactly all 7 local models are registered."""
         models = self.registry.list_models()
-        self.assertEqual(len(models), 7, f"Expected 7 models, got {len(models)}")
+        self.assertEqual(len(models), 10, f"Expected 10 models, got {len(models)}")
 
     def test_03_expected_model_ids_exist(self) -> None:
         """3. Each expected model ID exists in the registry."""
         expected_ids = {
+            "lfm2.5-230m",
+            "lfm2.5-350m",
+            "qwen3-0.6b",
             "qwen3.5-4b",
             "lfm2.5-thinking-1.2b",
             "qwen3-vl-4b",
@@ -218,7 +221,7 @@ class TestModelRegistry(unittest.TestCase):
     def test_enabled_models_filtering(self) -> None:
         """enabled_models() lists only enabled models."""
         enabled = self.registry.enabled_models()
-        self.assertEqual(len(enabled), 7)
+        self.assertEqual(len(enabled), 10)
         for m in enabled:
             self.assertTrue(m.enabled)
             self.assertTrue(self.registry.is_model_enabled(m.id))

@@ -133,7 +133,7 @@ class TestInferenceEngine(unittest.TestCase):
 
     def test_capability_model_selection(self) -> None:
         """Verify capability mapping."""
-        self.assertEqual(self.engine.select_model_id(capability="reasoning"), "lfm2.5-thinking-1.2b")
+        self.assertEqual(self.engine.select_model_id(capability="reasoning"), "qwen3-0.6b")
         self.assertEqual(self.engine.select_model_id(capability="code"), "qwen3-coder-30b")
         self.assertEqual(self.engine.select_model_id(capability="vision"), "qwen3-vl-4b")
         self.assertEqual(self.engine.select_model_id(capability="ocr"), "glm-ocr")
@@ -171,9 +171,9 @@ class TestInferenceEngine(unittest.TestCase):
 
         # Now ask reasoning model
         res2 = self.engine.ask("Logic puzzle", capability="reasoning")
-        self.assertEqual(res2.model_id, "lfm2.5-thinking-1.2b")
+        self.assertEqual(res2.model_id, "qwen3-0.6b")
         self.assertFalse(res2.model_reused)
-        self.assertEqual(self.engine.active_model_id, "lfm2.5-thinking-1.2b")
+        self.assertEqual(self.engine.active_model_id, "qwen3-0.6b")
         # Ensure previous model was stopped
         self.assertGreaterEqual(self.runtime.stop_calls, 1)
 

@@ -7,6 +7,8 @@ Project Understanding -> Requirements Analysis -> Planning -> Execution -> Testi
 from __future__ import annotations
 
 import logging
+import hashlib
+import json
 from pathlib import Path
 import re
 import time
@@ -92,10 +94,25 @@ class AutonomousEngineeringEngine:
         objective: str,
         confirmed: bool = False,
         status_callback: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[Any] = None,
+        approval_event: Optional[Any] = None,
+        approved_plan_hash: Optional[str] = None,
+        selected_model_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute the full autonomous engineering cycle for a task."""
         t_start = time.monotonic()
         logger.info("AutonomousEngine: starting task '%s': %s", task_id, objective)
+
+        if cancel_event is not None and cancel_event.is_set():
+            self.store.update_task_state(task_id, TaskState.CANCELLED)
+            return {
+                "task_id": task_id,
+                "objective": objective,
+                "success": False,
+                "state": TaskState.CANCELLED.value,
+                "cancelled": True,
+                "elapsed_seconds": time.monotonic() - t_start,
+            }
 
         def _update(state: TaskState, msg: str) -> None:
             if status_callback:
@@ -116,9 +133,32 @@ class AutonomousEngineeringEngine:
         _update(TaskState.PLANNING, "Formulating implementation plan...")
         plan = self.planner.create_plan(task_id, objective)
         self.store.update_task_state(task_id, TaskState.PLANNING, plan_dict=plan.to_dict())
+        plan_hash = hashlib.sha256(
+            json.dumps(plan.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
 
         # Check approval requirements
         if plan.requires_approval and not confirmed:
+            if approved_plan_hash and approved_plan_hash != plan_hash:
+                _update(TaskState.BLOCKED, "Approval rejected: plan changed after approval.")
+                return {
+                    "task_id": task_id,
+                    "state": TaskState.BLOCKED.value,
+                    "requires_approval": True,
+                    "plan_hash": plan_hash,
+                    "plan": plan.to_dict(),
+                    "elapsed_seconds": time.monotonic() - t_start,
+                }
+            if approval_event is not None and not approval_event.is_set():
+                _update(TaskState.AWAITING_APPROVAL, "Task requires confirmation for destructive operations.")
+                return {
+                    "task_id": task_id,
+                    "state": TaskState.AWAITING_APPROVAL.value,
+                    "requires_approval": True,
+                    "plan_hash": plan_hash,
+                    "plan": plan.to_dict(),
+                    "elapsed_seconds": time.monotonic() - t_start,
+                }
             _update(TaskState.AWAITING_APPROVAL, "Task requires confirmation for destructive operations.")
             return {
                 "task_id": task_id,
@@ -132,7 +172,12 @@ class AutonomousEngineeringEngine:
         checkpoint_ref = f"whis_ckpt_{int(time.time())}"
         git_tool = self.tools.get("git")
         if git_tool:
-            git_res = git_tool.execute(action="checkpoint", message=f"Task {task_id}: {objective[:60]}")
+            status_res = git_tool.execute(action="status")
+            checkpoint_ref = (
+                str(status_res.output.get("output", ""))[:200]
+                if status_res.success and isinstance(status_res.output, dict)
+                else "No Git checkpoint created"
+            )
             self.store.update_task_state(task_id, TaskState.EXECUTING, checkpoint_ref=checkpoint_ref)
 
         # 5. Dependency-Aware Execution Loop
@@ -142,6 +187,11 @@ class AutonomousEngineeringEngine:
         errors = []
 
         for subtask in plan.subtasks:
+            if cancel_event is not None and cancel_event.is_set():
+                subtask.status = "CANCELLED"
+                overall_success = False
+                errors.append("Task cancelled by user.")
+                break
             subtask.status = "RUNNING"
             self.store.update_task_state(task_id, TaskState.EXECUTING, plan_dict=plan.to_dict())
             _update(TaskState.EXECUTING, f"Executing {subtask.id}: {subtask.title}")
@@ -203,6 +253,7 @@ class AutonomousEngineeringEngine:
                     subtask.description,
                     domains=assigned_domains,
                     read_only=is_read_only,
+                    selected_model_id=selected_model_id,
                 )
                 if sp_res.get("overall_success"):
                     subtask.status = "COMPLETED"
@@ -227,7 +278,11 @@ class AutonomousEngineeringEngine:
                 break
 
         # 6. Final State Evaluation & Report
-        final_state = TaskState.COMPLETED if overall_success else TaskState.FAILED
+        if cancel_event is not None and cancel_event.is_set():
+            final_state = TaskState.CANCELLED
+            overall_success = False
+        else:
+            final_state = TaskState.COMPLETED if overall_success else TaskState.FAILED
         elapsed = time.monotonic() - t_start
 
         # Aggregate files created/modified across all executed subtasks

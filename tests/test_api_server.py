@@ -87,7 +87,16 @@ class _ServerTestCase(unittest.TestCase):
         cls.server.stop()
 
     @staticmethod
-    def _mock_run_task(task_id, objective, confirmed=False, status_callback=None):
+    def _mock_run_task(
+        task_id,
+        objective,
+        confirmed=False,
+        status_callback=None,
+        cancel_event=None,
+        approval_event=None,
+        approved_plan_hash=None,
+        selected_model_id=None,
+    ):
         """Simulate a fast-completing task (called from the engine thread)."""
         if status_callback:
             status_callback("Mock engine: starting")
@@ -149,6 +158,79 @@ class TestHealthEndpoint(_ServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body.get("status"), "ok")
         self.assertIn("version", body)
+
+    def test_model_catalog_contains_actual_registry_models(self) -> None:
+        status, body = self._get("/api/models")
+        self.assertEqual(status, 200)
+        models = body.get("models", [])
+        ids = {model["id"] for model in models}
+        self.assertIn("lfm2.5-230m", ids)
+        self.assertIn("lfm2.5-350m", ids)
+        self.assertIn("qwen3-0.6b", ids)
+        self.assertTrue(all("input_modalities" in model for model in models))
+
+    def test_manual_chat_rejects_unknown_model(self) -> None:
+        status, body = self._post(
+            "/api/chat",
+            {"prompt": "Hello", "mode": "manual", "model_id": "unknown-model"},
+        )
+        self.assertEqual(status, 404)
+        self.assertIn("Unknown model", body.get("error", ""))
+
+    def test_manual_chat_requires_model_id(self) -> None:
+        status, body = self._post("/api/chat", {"prompt": "Hello", "mode": "manual"})
+        self.assertEqual(status, 400)
+
+    def test_tool_catalog_endpoint_exposes_registry_metadata(self) -> None:
+        status, body = self._get("/api/tools")
+        self.assertEqual(status, 200)
+        tools = body.get("tools", [])
+        names = {tool["name"] for tool in tools}
+        self.assertIn("read_file", names)
+        self.assertIn("copy_file", names)
+        self.assertTrue(all("input_schema" in tool for tool in tools))
+
+    def test_screen_capture_requires_confirmation(self) -> None:
+        status, body = self._post("/api/vision/screen", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("requires_confirmation"))
+
+    def test_ocr_endpoint_requires_image_path(self) -> None:
+        status, body = self._post("/api/vision/ocr", {})
+        self.assertEqual(status, 400)
+
+    def test_confirmed_safe_tool_execution_through_api(self) -> None:
+        status, body = self._post("/api/tools/get_current_time/execute", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("success"))
+
+    def test_confirmed_file_tool_is_blocked_through_api(self) -> None:
+        status, body = self._post(
+            "/api/tools/write_file/execute",
+            {"path": "blocked.txt", "content": "blocked", "confirmed": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(body.get("success"))
+        self.assertTrue(body.get("requires_confirmation"))
+
+    def test_server_generated_tool_approval_is_argument_bound(self) -> None:
+        status, body = self._post(
+            "/api/tools/write_file/approve",
+            {"arguments": {"path": "approved.txt", "content": "approved"}},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("approval_token", body)
+
+        wrong_args_status, wrong_args = self._post(
+            "/api/tools/write_file/execute",
+            {
+                "approval_token": body["approval_token"],
+                "path": "wrong.txt",
+                "content": "wrong",
+            },
+        )
+        self.assertEqual(wrong_args_status, 200)
+        self.assertTrue(wrong_args.get("requires_confirmation"))
 
 
 class TestTaskCreation(_ServerTestCase):

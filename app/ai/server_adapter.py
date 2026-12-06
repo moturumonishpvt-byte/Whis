@@ -243,6 +243,23 @@ class ModelManagerServerAdapter:
         """Check if the server for model_id is currently running and healthy."""
         return self._manager.server_manager.is_server_running(model_id)
 
+    def actual_endpoint(self, model_id: str) -> Optional[str]:
+        """Return the endpoint currently registered for a model, if any."""
+        try:
+            endpoints = getattr(
+                getattr(self._manager, "server_manager", None),
+                "_actual_endpoints",
+                {},
+            )
+            endpoint = endpoints.get(model_id) if hasattr(endpoints, "get") else None
+            if isinstance(endpoint, str):
+                return endpoint
+            status = self.status(model_id)
+            endpoint = status.get("endpoint")
+            return endpoint if isinstance(endpoint, str) else None
+        except Exception:
+            return None
+
     # ------------------------------------------------------------------
     # Convenience shortcuts matching InferenceEngine naming conventions
     # ------------------------------------------------------------------

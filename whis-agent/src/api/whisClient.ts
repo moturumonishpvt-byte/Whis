@@ -86,10 +86,17 @@ export class WhisClient {
     return this.request<{ status: string; version: string; resources?: any }>("GET", "/api/health");
   }
 
-  async submitTask(objective: string, workspace?: string): Promise<{ task_id: string; state: string }> {
+  async submitTask(
+    objective: string,
+    workspace?: string,
+    mode: "auto" | "manual" = "auto",
+    modelId?: string,
+  ): Promise<{ task_id: string; state: string }> {
     return this.request<{ task_id: string; state: string }>("POST", "/api/tasks", {
       objective,
       workspace,
+      mode,
+      ...(modelId ? { model_id: modelId } : {}),
     });
   }
 
@@ -123,5 +130,13 @@ export class WhisClient {
 
   async transcribe(): Promise<{ transcript: string; error?: string }> {
     return this.request<{ transcript: string; error?: string }>("POST", "/api/voice/transcribe");
+  }
+
+  async getModels(): Promise<{ models: any[]; mode: string }> {
+    return this.request<{ models: any[]; mode: string }>("GET", "/api/models");
+  }
+
+  async chat(payload: { prompt: string; mode: "auto" | "manual"; model_id?: string }): Promise<any> {
+    return this.request<any>("POST", "/api/chat", payload);
   }
 }

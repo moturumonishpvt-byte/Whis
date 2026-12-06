@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 from app.ai.cloud import CloudAdapter, NullCloudAdapter, OpenAIAdapter
 from app.ai.inference import extract_final_answer
-from app.ai.router import ModelRouter, RouterError, RoutingPolicy
+from app.ai.router import ModelRouter, RouterError, RoutingPolicy, classify_request
 from app.agents.assistant import AssistantAgent
 from app.audio import AudioManager, SpeechResult, SpeechSynthesisResult
 from app.memory.manager import MemoryManager
@@ -24,6 +24,8 @@ _NO_FINAL_ANSWER = "The model returned internal reasoning without a separate fin
 
 def sanitize_assistant_text(text: str) -> str:
     """Remove echoed prompt turns and return only an extracted final answer."""
+    if not isinstance(text, str):
+        return _NO_FINAL_ANSWER
     text = text.strip()
     if text.lower().startswith("user:"):
         assistant_turns = list(_ASSISTANT_TURN.finditer(text))
@@ -431,9 +433,24 @@ class WHISApplication:
             # Long-term memory must never break an otherwise successful reply.
             logger.exception("Long-term conversation persistence failed.")
 
-    def chat(self, prompt: str) -> ChatReply:
+    def chat(
+        self,
+        prompt: str,
+        model_id: Optional[str] = None,
+        manual_mode: bool = False,
+    ) -> ChatReply:
         try:
             from app.ai.inference import GenerationConfig
+
+            classification = classify_request(prompt)
+            if classification["level"] == "specialized":
+                logger.info(
+                    "WHIS facade: routing specialized request to autonomous engineering subsystem."
+                )
+                return self.run_agent(
+                    prompt,
+                    use_server=self.settings.use_server,
+                )
 
             long_term_memory = self._build_long_term_memory_context(prompt)
             conversation_system_prompt = self._build_conversation_system_prompt()
@@ -458,6 +475,43 @@ class WHISApplication:
                     "Answer the user's question using the relevant memory above "
                     "when it contains the answer. Do not repeat the question. "
                     "Do not mention that memory was provided."
+                )
+
+            if manual_mode:
+                if not model_id:
+                    raise RouterError("Manual model mode requires a model_id.")
+                from app.ai.model_manager import ModelNotFoundError, ModelRegistry
+                registry = ModelRegistry()
+                if model_id not in registry:
+                    raise RouterError(f"Unknown model '{model_id}'.")
+                model = registry.get(model_id)
+                resolved = registry.resolve_model_path(model_id)
+                if not model.enabled or not resolved.is_file():
+                    raise RouterError(f"Selected model '{model_id}' is unavailable.")
+                try:
+                    local_response = self.router.engine.generate(
+                        grounded_prompt,
+                        model_id=model_id,
+                        system_prompt=conversation_system_prompt,
+                        config=GenerationConfig(
+                            reasoning=False,
+                            reasoning_budget=0,
+                        ),
+                        use_server=self.settings.use_server,
+                    )
+                except Exception as exc:
+                    raise RouterError(
+                        f"Selected model '{model_id}' failed and no fallback was attempted: {exc}"
+                    ) from exc
+                clean_text = sanitize_assistant_text(local_response.text)
+                if clean_text and clean_text != _NO_FINAL_ANSWER:
+                    self._remember_turn(prompt.strip(), clean_text)
+                return ChatReply(
+                    text=clean_text,
+                    backend="local",
+                    model_id=model_id,
+                    elapsed_seconds=local_response.elapsed_seconds,
+                    success=clean_text != _NO_FINAL_ANSWER,
                 )
 
             response = self.router.route(
@@ -604,7 +658,7 @@ class WHISApplication:
     def speak(self, text: str) -> SpeechSynthesisResult:
         if not self.settings.tts_enabled:
             raise RuntimeError("Voice output is disabled in WHIS settings.")
-        cleaned_text = format_speech_text(text)
+        cleaned_text = sanitize_assistant_text(text)
         if cleaned_text.startswith("The model returned internal reasoning"):
             return SpeechSynthesisResult(
                 success=False,
@@ -622,7 +676,7 @@ class WHISApplication:
     def speak_sentences(self, sentences: tuple[str, ...]) -> SpeechSynthesisResult:
         if not self.settings.tts_enabled:
             raise RuntimeError("Voice output is disabled in WHIS settings.")
-        cleaned = tuple(format_speech_text(sentence) for sentence in sentences)
+        cleaned = tuple(sanitize_assistant_text(sentence) for sentence in sentences)
         if any(sentence == _NO_FINAL_ANSWER for sentence in cleaned):
             return SpeechSynthesisResult(
                 success=False,

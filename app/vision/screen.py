@@ -58,6 +58,8 @@ def _get_screen_dimensions() -> Tuple[int, int]:
     # SM_CXSCREEN = 0, SM_CYSCREEN = 1
     width = user32.GetSystemMetrics(0)
     height = user32.GetSystemMetrics(1)
+    if width <= 0 or height <= 0 or width > 32767 or height > 32767:
+        raise ValueError("Screen dimensions are unavailable or outside safe BMP/GDI limits.")
     return width, height
 
 
@@ -87,6 +89,8 @@ def _capture_region_to_bmp(
     """
     if width <= 0 or height <= 0:
         raise ValueError(f"Invalid capture dimensions: {width}x{height}")
+    if width > 32767 or height > 32767:
+        raise ValueError("Capture dimensions exceed the safe BMP/GDI limit.")
 
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32

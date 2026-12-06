@@ -31,6 +31,7 @@ import logging
 import re
 import time
 from typing import Any, List, Optional
+from threading import RLock
 
 from app.ai.cloud import (
     CloudAdapter,
@@ -58,6 +59,59 @@ _SIMPLE_COMMAND_START = re.compile(
     r"^(?:say|tell me|repeat|list|show|convert)\b",
     re.IGNORECASE,
 )
+
+INSTANT_REQUEST_RE = re.compile(
+    r"^(?:hi|hey|hello|good\s+(?:morning|afternoon|evening)|"
+    r"thanks?|thank\s+you|goodbye|bye|see\s+you|how\s+are\s+you)[.! ]*$",
+    re.IGNORECASE,
+)
+ENGINEERING_REQUEST_RE = re.compile(
+    r"\b(?:workspace|repository|repo|codebase|my\s+(?:authentication|python|multiprocessing|"
+    r"[a-z_]+)\s+(?:module|code|file)|authentication\s+module|"
+    r"fix\s+(?:my|the|this)|implement\s+(?:in|on|for)?\s*(?:my|the|this|a)?\s*(?:workspace|codebase|module|file)|"
+    r"modify\s+(?:my|the|this)|refactor\s+(?:my|the|this)|debug\s+(?:my|the|this)|"
+    r"add\s+file|create\s+(?:a\s+)?(?:python\s+)?file|write\s+(?:to\s+)?(?:a\s+)?file|"
+    r"edit\s+(?:the\s+)?file|analyz(?:e|ing)\s+(?:my|this|the)\s+(?:workspace|repository|repo|codebase|module|file)|"
+    r"inspect\s+(?:my|this|the)\s+(?:workspace|repository|repo|codebase)|run\s+tests?|git)\b",
+    re.IGNORECASE,
+)
+MEDIUM_REQUEST_RE = re.compile(
+    r"\b(?:multi[- ]?step|difference\s+between|multiprocessing|multithreading|"
+    r"algorithm|python|programming|decorator|calculation|"
+    r"mathemat(?:ics|ical)|structured)\b",
+    re.IGNORECASE,
+)
+LIGHT_REQUEST_RE = re.compile(
+    r"\b(?:explain|define|definition|summarize|summary|what\s+is|who\s+is|"
+    r"meaning\s+of|tell\s+me|describe)\b",
+    re.IGNORECASE,
+)
+ADVANCED_REQUEST_RE = re.compile(
+    r"\b(?:distributed|partition|recovery|architecture|multi[- ]?file|"
+    r"authentication|security|complex|production|optimiz(?:e|ing)|"
+    r"advanced|root\s+cause)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_request(prompt: str) -> dict[str, str]:
+    """Deterministically classify ordinary requests before model inference."""
+    cleaned = re.sub(r"\s+", " ", (prompt or "").strip())
+    if not cleaned:
+        return {"level": "specialized", "model_id": "engineering", "reason": "empty request"}
+    if ENGINEERING_REQUEST_RE.search(cleaned):
+        return {"level": "specialized", "model_id": "qwen3-coder-30b", "reason": "engineering or workspace task"}
+    if INSTANT_REQUEST_RE.fullmatch(cleaned):
+        return {"level": "instant", "model_id": "lfm2.5-230m", "reason": "deterministic greeting or acknowledgement"}
+    if ADVANCED_REQUEST_RE.search(cleaned) or len(cleaned.split()) > 24:
+        return {"level": "advanced", "model_id": "qwen3.5-4b", "reason": "complex technical or detailed request"}
+    if MEDIUM_REQUEST_RE.search(cleaned):
+        return {"level": "medium", "model_id": "qwen3-0.6b", "reason": "moderate reasoning or programming request"}
+    if LIGHT_REQUEST_RE.search(cleaned):
+        return {"level": "light", "model_id": "lfm2.5-350m", "reason": "simple or lightweight request"}
+    if len(cleaned.split()) <= 12:
+        return {"level": "instant", "model_id": "lfm2.5-230m", "reason": "short conversational request"}
+    return {"level": "advanced", "model_id": "qwen3.5-4b", "reason": "default capable local model"}
 
 
 def is_simple_fast_request(prompt: str) -> bool:
@@ -112,8 +166,8 @@ class PrivacyViolationError(RouterError):
 # Maps capability string → (local_model_id, preferred_policy)
 # "complex_reasoning" prefers cloud when configured.
 ROUTER_CAPABILITY_MAP: dict[str, tuple[str, RoutingPolicy]] = {
-    "chat":             ("qwen3.5-4b",            RoutingPolicy.LOCAL),
-    "conversation":     ("qwen3.5-4b",            RoutingPolicy.LOCAL),
+    "chat":             ("lfm2.5-230m",          RoutingPolicy.LOCAL),
+    "conversation":     ("lfm2.5-230m",          RoutingPolicy.LOCAL),
     "fast_reasoning":   ("lfm2.5-thinking-1.2b",  RoutingPolicy.LOCAL),
     "code":             ("qwen3-coder-30b",        RoutingPolicy.LOCAL),
     "coding":           ("qwen3-coder-30b",        RoutingPolicy.LOCAL),
@@ -141,7 +195,7 @@ def resolve_capability(
     return (model_id, preferred_policy)
 
 
-@dataclass(frozen=True)
+@dataclass
 class RouteDecision:
     """Record of where a request was routed and why."""
 
@@ -150,6 +204,9 @@ class RouteDecision:
     reason: str
     model_id: Optional[str] = None
     fallback_used: bool = False
+    level: Optional[str] = None
+    fallback_chain: list[str] = field(default_factory=list)
+    escalation_reason: Optional[str] = None
 
 
 @dataclass
@@ -166,6 +223,43 @@ class RouterResponse:
 
     def __str__(self) -> str:
         return self.text
+
+
+def is_poor_quality_response(text: str) -> bool:
+    """Conservative quality checks for bounded escalation."""
+    if not text or not text.strip():
+        return True
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    if len(cleaned) < 12:
+        return False
+    words = cleaned.lower().split()
+    if len(words) >= 12:
+        if len(set(words[-20:])) <= 4:
+            return True
+    incomplete_markers = (
+        "the answer is", "let me think", "[start thinking]",
+        "<think>", "<analysis>",
+    )
+    lower = cleaned.lower()
+    if lower.startswith(incomplete_markers) and len(cleaned) < 80:
+        return True
+    return False
+
+
+def quality_failure_reason(text: str) -> Optional[str]:
+    """Return a specific, observable reason for a bounded quality escalation."""
+    if not text or not text.strip():
+        return "empty_output"
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    lower = cleaned.lower()
+    if lower.startswith(("[start thinking]", "<think>", "<analysis>", "okay,", "let me think")):
+        return "leaked_reasoning"
+    words = cleaned.lower().split()
+    if len(words) >= 12 and len(set(words[-20:])) <= 4:
+        return "repetitive_output"
+    if is_poor_quality_response(cleaned):
+        return "truncated_or_incomplete_output"
+    return None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -198,6 +292,7 @@ class ModelRouter:
         self.cloud: CloudAdapter = cloud_adapter if cloud_adapter is not None else NullCloudAdapter()
         self.policy: RoutingPolicy = policy
         self.prefer_local_below_chars: int = max(0, prefer_local_below_chars)
+        self._routing_lock = RLock()
 
     # ──────────────────────────────────────────────────────────────────────
     # Public API
@@ -212,6 +307,7 @@ class ModelRouter:
         policy: Optional[RoutingPolicy] = None,
         cloud_model_id: Optional[str] = None,
         max_tokens: int = 512,
+        strict_manual: bool = False,
         **kwargs: Any,
     ) -> RouterResponse:
         """Route a prompt to the appropriate backend and return a RouterResponse.
@@ -236,8 +332,62 @@ class ModelRouter:
         if not prompt or not prompt.strip():
             raise ValueError("ModelRouter: prompt must not be empty.")
 
+        if strict_manual:
+            if not model_id:
+                raise RouterError("Strict manual mode requires an explicit model_id.")
+            t_start = time.monotonic()
+            try:
+                local_response = self.engine.generate(
+                    prompt=prompt,
+                    model_id=model_id,
+                    system_prompt=system_prompt,
+                    capability=capability,
+                    **kwargs,
+                )
+            except InferenceError as exc:
+                raise RouterError(
+                    f"Selected model '{model_id}' failed; strict manual mode does not fall back: {exc}"
+                ) from exc
+            return RouterResponse(
+                text=local_response.text,
+                success=True,
+                decision=RouteDecision(
+                    backend="local",
+                    policy=RoutingPolicy.PRIVATE,
+                    reason="Strict manual model selection: no automatic fallback.",
+                    model_id=model_id,
+                    fallback_chain=[model_id],
+                    fallback_used=False,
+                ),
+                elapsed_seconds=time.monotonic() - t_start,
+                local_response=local_response,
+            )
+
         active_policy = policy if policy is not None else self.policy
         t_start = time.monotonic()
+        request_route = classify_request(prompt)
+        if model_id is None and capability in (None, "chat", "conversation"):
+            model_id = request_route["model_id"]
+            logger.info(
+                "ModelRouter: level=%s selected=%s reason=%s",
+                request_route["level"],
+                model_id,
+                request_route["reason"],
+            )
+            if "config" not in kwargs or kwargs["config"] is None:
+                if model_id == "lfm2.5-230m":
+                    kwargs["config"] = GenerationConfig(
+                        max_new_tokens=128,
+                        reasoning=False,
+                        reasoning_budget=0,
+                    )
+                elif model_id in {"lfm2.5-350m", "qwen3-0.6b"}:
+                    kwargs["config"] = GenerationConfig(
+                        max_new_tokens=256,
+                        temperature=0.2,
+                        reasoning=False,
+                        reasoning_budget=0,
+                    )
         simple_fast = (
             active_policy == RoutingPolicy.AUTO
             and model_id is None
@@ -290,7 +440,7 @@ class ModelRouter:
         # FAST: local, smallest capable model (use capability map, stay local).
         if active_policy == RoutingPolicy.FAST:
             if model_id is None:
-                model_id = "lfm2.5-thinking-1.2b"
+                model_id = "lfm2.5-230m"
             return self._route_local(
                 prompt=prompt,
                 model_id=model_id,
@@ -501,26 +651,83 @@ class ModelRouter:
             policy=decision_policy,
             reason=reason,
         )
-        try:
-            local_resp = self.engine.generate(
-                prompt=prompt,
-                model_id=model_id,
-                system_prompt=system_prompt,
-                capability=capability,
-                **kwargs,
-            )
-            return RouterResponse(
-                text=local_resp.text,
-                success=True,
-                decision=decision,
-                elapsed_seconds=time.monotonic() - t_start,
-                local_response=local_resp,
-            )
-        except InferenceError as exc:
-            elapsed = time.monotonic() - t_start
-            raise RouterError(
-                f"Local inference failed (policy=LOCAL): {exc}"
-            ) from exc
+        attempted: list[str] = []
+        fallback_chain = (
+            [model_id]
+            if model_id
+            else ["lfm2.5-230m", "lfm2.5-350m", "qwen3-0.6b", "qwen3.5-4b"]
+        )
+        if model_id == "lfm2.5-230m":
+            fallback_chain = ["lfm2.5-230m", "lfm2.5-350m", "qwen3-0.6b", "qwen3.5-4b"]
+        elif model_id == "lfm2.5-350m":
+            fallback_chain = ["lfm2.5-350m", "qwen3-0.6b", "qwen3.5-4b"]
+        elif model_id == "qwen3-0.6b":
+            fallback_chain = ["qwen3-0.6b", "qwen3.5-4b", "lfm2.5-thinking-1.2b"]
+
+        # Remove duplicate and unregistered candidates, preserving one bounded chain.
+        deduplicated: list[str] = []
+        for candidate in fallback_chain:
+            if candidate in deduplicated:
+                continue
+            if candidate in {
+                "assistant", "agentic", "coding", "vision", "ocr",
+                "embeddings", "reranker",
+            }:
+                deduplicated.append(candidate)
+                continue
+            try:
+                if hasattr(self.engine, "registry"):
+                    self.engine.registry.get(candidate)
+            except Exception:
+                continue
+            deduplicated.append(candidate)
+        fallback_chain = deduplicated
+
+        last_error: Optional[InferenceError] = None
+        for candidate in fallback_chain:
+            attempted.append(candidate)
+            try:
+                local_resp = self.engine.generate(
+                    prompt=prompt,
+                    model_id=candidate,
+                    system_prompt=system_prompt,
+                    capability=capability,
+                    **kwargs,
+                )
+                if (
+                    candidate in {"lfm2.5-230m", "lfm2.5-350m", "qwen3-0.6b"}
+                    and quality_failure_reason(local_resp.text) is not None
+                    and candidate != fallback_chain[-1]
+                ):
+                    failure_reason = quality_failure_reason(local_resp.text)
+                    logger.warning(
+                        "ModelRouter: poor-quality response from '%s' (%s); escalating within local fallback chain.",
+                        candidate,
+                        failure_reason,
+                    )
+                    decision.escalation_reason = failure_reason
+                    continue
+                decision.model_id = candidate
+                decision.fallback_chain = attempted
+                decision.fallback_used = len(attempted) > 1
+                return RouterResponse(
+                    text=local_resp.text,
+                    success=True,
+                    decision=decision,
+                    elapsed_seconds=time.monotonic() - t_start,
+                    local_response=local_resp,
+                )
+            except InferenceError as exc:
+                last_error = exc
+                logger.warning(
+                    "ModelRouter: local model '%s' failed; trying fallback chain %s",
+                    candidate,
+                    attempted,
+                )
+
+        raise RouterError(
+            f"Local inference failed for fallback chain {attempted}: {last_error}"
+        ) from last_error
 
     def _route_cloud(
         self,

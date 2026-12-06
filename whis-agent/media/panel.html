@@ -543,6 +543,17 @@
     </div>
     <textarea id="taskObjective" rows="3" placeholder="Describe the software engineering goal (e.g. Implement user login with JWT)"></textarea>
     <div class="button-group">
+      <select id="modelMode" aria-label="Model mode" style="min-width: 90px;">
+        <option value="auto">Auto</option>
+        <option value="manual">Manual</option>
+      </select>
+      <select id="modelSelect" aria-label="Exact model" style="min-width: 180px;" disabled>
+        <option value="">Select model</option>
+      </select>
+      <button id="btnAttachment" class="btn-secondary" type="button" disabled>📎 Image</button>
+    </div>
+    <input id="attachmentInput" type="file" accept=".bmp,.png,.jpg,.jpeg,.gif,.webp,.tiff" style="display:none" />
+    <div class="button-group">
       <button id="btnSubmit">🚀 Submit Task</button>
       <button id="btnVoice" class="btn-secondary">🎤 Voice</button>
     </div>
@@ -674,6 +685,10 @@
     const btnSubmit = document.getElementById('btnSubmit');
     const btnVoice = document.getElementById('btnVoice');
     const taskObjective = document.getElementById('taskObjective');
+    const modelMode = document.getElementById('modelMode');
+    const modelSelect = document.getElementById('modelSelect');
+    const btnAttachment = document.getElementById('btnAttachment');
+    const attachmentInput = document.getElementById('attachmentInput');
 
     const activeTaskCard = document.getElementById('activeTaskCard');
     const taskStateBadge = document.getElementById('taskStateBadge');
@@ -734,13 +749,47 @@
       if (savedState.currentTaskId) currentTaskId = savedState.currentTaskId;
       if (savedState.currentWorkspace) currentWorkspace = savedState.currentWorkspace;
       if (savedState.taskObjective) taskObjective.value = savedState.taskObjective;
+      if (savedState.modelMode) modelMode.value = savedState.modelMode;
+      if (savedState.modelId) modelSelect.dataset.savedModelId = savedState.modelId;
       if (savedState.activeTaskData) {
         renderTask(savedState.activeTaskData);
       }
     }
 
+    let availableModels = [];
+
+    function refreshModelAttachmentSupport() {
+      const selected = availableModels.find(m => m.id === modelSelect.value);
+      const multimodal = modelMode.value === 'manual'
+        && selected
+        && (selected.input_modalities || []).some(modality => modality !== 'text');
+      btnAttachment.disabled = !multimodal;
+      if (!multimodal) {
+        attachmentInput.value = '';
+      }
+    }
+
+    modelMode.addEventListener('change', () => {
+      modelSelect.disabled = modelMode.value !== 'manual';
+      refreshModelAttachmentSupport();
+      savePersistedState();
+    });
+    modelSelect.addEventListener('change', () => {
+      refreshModelAttachmentSupport();
+      savePersistedState();
+    });
+    btnAttachment.addEventListener('click', () => attachmentInput.click());
+    attachmentInput.addEventListener('change', () => {
+      const file = attachmentInput.files && attachmentInput.files[0];
+      if (file && file.size > 20 * 1024 * 1024) {
+        attachmentInput.value = '';
+        alert('Image exceeds the 20 MB size limit.');
+      }
+    });
+
     // Initial Health and Status Check
     vscode.postMessage({ command: 'checkHealth' });
+    vscode.postMessage({ command: 'getModels' });
     setInterval(() => {
       vscode.postMessage({ command: 'checkHealth' });
     }, 5000);
@@ -753,7 +802,17 @@
     btnSubmit.addEventListener('click', () => {
       const obj = taskObjective.value.trim();
       if (!obj) return;
-      vscode.postMessage({ command: 'submitTask', objective: obj, workspace: currentWorkspace });
+      if (modelMode.value === 'manual' && !modelSelect.value) {
+        alert('Select an exact model before submitting in Manual mode.');
+        return;
+      }
+      vscode.postMessage({
+        command: 'submitTask',
+        objective: obj,
+        workspace: currentWorkspace,
+        mode: modelMode.value,
+        modelId: modelMode.value === 'manual' ? modelSelect.value : null,
+      });
     });
 
     btnVoice.addEventListener('click', () => {
@@ -825,6 +884,8 @@
         currentTaskId,
         currentWorkspace,
         taskObjective: taskObjective.value,
+        modelMode: modelMode.value,
+        modelId: modelSelect.value,
         activeTaskData
       });
     }
@@ -833,6 +894,32 @@
     window.addEventListener('message', (event) => {
       const msg = event.data;
       switch (msg.type) {
+        case 'modelList':
+          availableModels = Array.isArray(msg.models) ? msg.models : [];
+          modelSelect.innerHTML = '<option value="">Select model</option>';
+          const groups = {};
+          for (const model of availableModels) {
+            if (!model.available) continue;
+            const category = model.category || 'Other';
+            if (!groups[category]) groups[category] = [];
+            groups[category].push(model);
+          }
+          for (const [category, models] of Object.entries(groups)) {
+            const group = document.createElement('optgroup');
+            group.label = category;
+            for (const model of models) {
+              const option = document.createElement('option');
+              option.value = model.id;
+              option.textContent = model.name + (model.size_gb ? ` (${model.size_gb} GB)` : '');
+              group.appendChild(option);
+            }
+            modelSelect.appendChild(group);
+          }
+          if (modelSelect.dataset.savedModelId) {
+            modelSelect.value = modelSelect.dataset.savedModelId;
+          }
+          refreshModelAttachmentSupport();
+          break;
         case 'initContext':
           if (msg.workspace) currentWorkspace = msg.workspace;
           if (msg.activeTaskId && !currentTaskId) {

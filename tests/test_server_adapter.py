@@ -186,6 +186,11 @@ class TestRequestHappyPath(_AdapterTestBase):
         self.assertEqual(ep, ENDPOINT)
         self.mm_mock.request_model.assert_called_once_with("coding", startup_timeout=60.0)
 
+    def test_actual_endpoint_is_available_through_public_adapter(self):
+        adapter = self.get_adapter()
+        endpoint = adapter.request("coding")
+        self.assertEqual(adapter.actual_endpoint("coding"), endpoint)
+
     def test_request_passes_custom_timeout(self):
         adapter = self.get_adapter()
         adapter.request("coding", startup_timeout=30.0)

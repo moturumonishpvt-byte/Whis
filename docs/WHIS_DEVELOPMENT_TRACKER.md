@@ -143,3 +143,290 @@
 All 4 major autonomous software engineering milestones (**Prompts 1, 2, 3, and 4**) are now **100% COMPLETE**.
 
 Next Phase: **Phase 12 — Comprehensive Hardening & Production Release** (resilience auditing, installer packaging, end-to-end performance optimizations).
+
+---
+
+## Prompt 6 — Primary Brain, Adaptive Routing & Local Model Tiers
+
+**Status: IMPLEMENTED AND VALIDATED**
+
+### Architecture Findings
+- Existing architecture already enforced one-heavy-model lifecycle management through `core/model_manager` and `app/ai/server_adapter.py`.
+- The downloaded LFM2.5 230M, LFM2.5 350M, and Qwen3 0.6B GGUF files were present but were not registered or reachable by the router.
+- Existing router policy behavior (LOCAL, CLOUD, AUTO, PRIVATE, FAST, BEST, AGENT) and the CLI/server inference bridges remained authoritative and backward compatible.
+- Conversation context for normal chat is preserved in `WHISApplication` and injected into each conversational system prompt.
+
+### Implemented Changes
+- Added the 230M, 350M, and 0.6B tiers to `config/models.yaml` and `config/model_registry.json`.
+- Added deterministic greeting, lightweight, medium, advanced, and engineering request classification in `app/ai/router.py`.
+- Updated capability routing and server-role mapping in `app/ai/inference.py`.
+- Added local fallback chains and bounded model metadata (`model_id`, `fallback_used`, `fallback_chain`) in router decisions.
+- Routed engineering/workspace requests from the UI facade to `AssistantAgent` / the autonomous engineering subsystem instead of ordinary text generation.
+- Preserved the existing `max_heavy_models_loaded = 1`, CPU-only runtime settings, Windows-relative path resolution, and specialized subsystem roles.
+
+### Routing Decision Table
+
+| Level | Request examples | Selected tier |
+|---|---|---|
+| 1 Instant | Hi, Hello, Good morning, Thank you | LFM2.5-230M |
+| 2 Light | Definitions, short explanations, straightforward summaries | LFM2.5-350M |
+| 3 Medium | Programming concepts, multi-step explanations, moderate math | Qwen3-0.6B |
+| 4 Advanced | Complex technical reasoning, detailed code analysis | Qwen3.5-4B or existing capable model |
+| 5 Specialized | Workspace edits, repository analysis, vision, OCR, memory, tools | Autonomous engineering or specialist subsystem |
+
+### Validation
+- Python compilation: PASS.
+- Registry validation: PASS; all 10 YAML models and all new GGUF files resolve correctly.
+- Focused test suite: **106/106 PASS** (`test_router`, `test_inference`, `test_model_registry`, `test_central_model_manager`).
+- Real 230M hardware smoke test through the persistent llama-server: PASS.
+- Live smoke output: `Hello! How can I help you today?`
+- Live smoke metadata: selected `lfm2.5-230m`, backend `local`, no fallback.
+- `llama-server.exe` discovery: PASS, resolved through the installed llama.cpp WinGet package.
+
+### Commands
+```powershell
+.venv\Scripts\python.exe -m app.main
+python -m unittest tests.test_router tests.test_inference tests.test_model_registry tests.test_central_model_manager
+python -m compileall -q app core config
+python -c "from app.ai.model_manager import ModelRegistry; r=ModelRegistry(); r.validate(check_files_exist=True, raise_for_errors=True); print('registry ok')"
+```
+
+### Remaining Limitations
+- Real 350M and 0.6B hardware smoke tests were not required by the unit-only environment and should be exercised on the target Windows hardware before final release sign-off.
+- Cloud fallback and advanced-model performance remain configuration-dependent.
+- Performance measurement fields are partially populated; a persistent dashboard is not implemented.
+
+## Prompt 7 — Server Reliability, Routing Quality & Engineering Dispatch
+
+**Status: IMPLEMENTED WITH REAL-HARDWARE EXTERNAL-SERVER VERIFICATION**
+
+### Server and fallback improvements
+- Added process/command-line/model-path identity verification before adopting an occupied endpoint.
+- External llama-server processes are reusable only after matching canonical model paths and `/health == ok`.
+- External servers are recorded without ownership; WHIS shutdown removes only positively owned subprocesses.
+- Matching PID 11608 on port 9939 was reused for LFM2.5-230M.
+- PID 18976 on port 9938 was verified as Qwen2.5-Coder-1.5B and left untouched.
+- PID 18976 was rejected for Qwen3-Coder-30B because canonical model paths differ.
+- Added bounded fallback deduplication and explicit fallback metadata.
+- Added conservative empty/repetitive/internal-only response escalation for small local tiers.
+
+### Engineering dispatch
+- Tightened deterministic engineering recognition so ordinary educational questions remain ordinary chat.
+- Workspace analysis, workspace modification, debugging, and file operations remain on the existing engineering/agent dispatch path.
+- The engineering planner continues to enforce `ANALYSIS_ONLY` read-only safety.
+
+### Prompt 7 validation
+- Focused routing/lifecycle suite: 111/111 PASS.
+- Live external 9939 reuse: PASS; endpoint `http://127.0.0.1:9939/v1/chat/completions`.
+- Live external 9938 mismatch verification: PASS; left untouched.
+- 230M live result: PASS; “Hi” returned “Hello! How can I help you today?” in 1.0s total generation.
+- 350M live result: PASS; short greeting returned “Hello! How can I help you today?” in 1.0s.
+- 0.6B live result: PARTIAL; “What is multiprocessing?” produced internal reasoning and truncated at 128 output tokens after 7.64 seconds. It will be escalated when quality checks detect this pattern.
+- No 9938/9939 processes were terminated.
+
+## Prompt 7.1 — Model Quality Verification and Integration Stabilization
+
+**Status: IMPLEMENTED AND VERIFIED WITH HARDWARE LIMITATIONS**
+
+### Model quality evaluation
+
+| Prompt | 230M | 350M | 0.6B |
+|---|---|---:|---:|
+| Hi | PASS, `0.344s` | PASS, `1.891s` | PASS, but 96-token generation limit, `5.078s` |
+| Variable in Python | PARTIAL, concise factual start but 96-token truncation risk | PASS, clear definition | PARTIAL, exposed internal reasoning |
+| Inheritance in Python | PARTIAL, usable example started but truncated | PARTIAL/PASS, clear concept and started example | FAIL/PARTIAL, reasoning before answer |
+| Process vs thread | PARTIAL, incorrect “reusable unit” wording | PASS, clear memory distinction | PARTIAL, repeated/internal reasoning |
+| Multiprocessing | PARTIAL/PASS, relevant but truncated | PASS, relevant Python-process explanation | FAIL/PARTIAL, confused processes/threads |
+| Operating-system summary | PARTIAL, truncated and encoding artifact | PASS, complete high-level summary | PARTIAL, reasoning-led and exposed |
+| 2+2 | PASS, 0.468s | PASS, 0.328s | PARTIAL, exposed reasoning but final arithmetic correct |
+
+All elapsed times are actual wall-clock generation measurements. No accuracy percentages or fabricated benchmark scores were used.
+
+### Quality escalation
+- Added observable reasons: `empty_output`, `repeated_output`, `truncated_or_incomplete_output`, and `leaked_reasoning`.
+- Normal responses do not trigger escalation.
+- Escalation remains one bounded pass within the configured fallback chain.
+- Escalation metadata is preserved on `RouteDecision.escalation_reason`.
+- Stronger fallback failure remains a controlled router error.
+
+### Alternative-port integration
+- Alternative-port recovery is implemented inside `ServerManager.start_server`.
+- Registered actual endpoints are stored and exposed through `ModelManagerServerAdapter.actual_endpoint()`.
+- Public adapter tests pass.
+- Repeated public requests reuse the existing matching external server.
+- PID 11608 / port 9939 remains a verified 230M external process.
+- PID 18976 / port 9938 remains a verified Qwen2.5-Coder-1.5B external process.
+- Both external processes remain protected and running.
+
+---
+
+## FINAL SECURITY AND RELEASE-AUDIT CHECKPOINT
+
+**Status: IMPLEMENTED WITH KNOWN VERIFICATION LIMITATIONS**
+
+### Security fixes
+- Removed caller-controlled HTTP tool confirmation.
+- Added server-generated, argument-bound, one-time tool approval tokens.
+- Replaced arbitrary PowerShell terminal execution with a shell-disabled development allowlist.
+- Added workspace and symlink containment to general filesystem tools.
+- Changed write/copy overwrite behavior to fail closed.
+- Prevented absolute and escaping model-generated specialist file paths.
+- Disabled automatic whole-workspace Git checkpoint commits.
+- Propagated cancellation events into engineering execution and added bounded stop boundaries.
+- Added a 2 MB API JSON request limit.
+
+### Verification
+- Targeted security suite: 95/95 PASS.
+- Relevant agent/router/model/UI-adjacent regression suite: 210/210 PASS.
+- VS Code TypeScript compilation: PASS.
+- API startup/shutdown smoke test: PASS.
+- Full suite: 670 tests, 3 failures, 15 errors.
+- External llama-server PIDs 11608 and 18976 preserved.
+
+---
+
+## USER-CONTROLLED MODEL SELECTION AND MULTIMODAL INPUT
+
+**Status: IMPLEMENTED AND BACKEND-VERIFIED**
+
+### Implemented
+- Added `/api/models` catalog endpoint derived from `app.ai.model_manager.ModelRegistry`.
+- Added `/api/chat` for Auto and strict Manual exact-model dispatch.
+- Manual mode validates model ID, enabled state, and local GGUF availability.
+- Manual inference uses no fallback chain.
+- Added desktop Auto/Manual model controls near the message composer.
+- Added dynamic desktop image attachment controls for vision/OCR models.
+- Added image format and 20 MB size validation.
+- Added VS Code webview Auto/Manual controls and category-grouped model choices.
+- Added exact model mode/model ID fields to VS Code task submission payloads.
+- Added engineering specialist exact-model override support.
+- Preserved external PIDs 11608 and 18976.
+
+### Verified model registry
+- LFM2.5-230M — text-only general conversation.
+- LFM2.5-350M — text-only lightweight general tasks.
+- Qwen3-0.6B — text-only reasoning/general tasks.
+- Qwen3.5-4B — text-only general/main brain.
+- LFM2.5-1.2B Thinking — text/reasoning.
+- Qwen3-VL-4B — verified registry input: text + vision/image.
+- Qwen3-Coder-30B — text/code.
+- Qwen3-Embedding-4B — embeddings, not chat.
+- GLM-OCR — text/OCR/image, image modality depends on verified runtime.
+- DeepSeek-OCR — experimental OCR fallback.
+- K2/Horizon and Qwen2.5-Coder-1.5B remain specialized registry/server entries.
+
+### Test results
+- Model catalog/API strict-validation suite: PASS.
+- Router strict-manual suite: PASS.
+- 132 model/API/router/inference tests: PASS.
+- VS Code TypeScript compilation: PASS.
+- Desktop model-selector construction tests: PASS.
+
+### Remaining limitations
+- Vision/OCR real hardware inference remains manually unverified.
+- The VS Code webview currently exposes attachment selection for engineering tasks and exact chat API support exists, but no separate VS Code chat transcript endpoint has been added.
+- Document attachment processing beyond existing OCR/image validation is not claimed.
+- Audio attachment selection remains disabled unless the existing microphone/STT workflow is used.
+
+### Remaining release blockers
+- Real GLM-OCR and Qwen3-VL inference are not verified.
+- Four desktop UI assertion mismatches and one voice timing/mock error remain.
+- Voice dependencies `pytest`, `sounddevice`, and isolated Kokoro/Piper worker dependencies are incomplete in the current environment.
+- Coordinate mouse/keyboard automation remains not implemented.
+
+### Conversation continuity
+- Verified ordered context: system instruction, user turn, assistant turn, then current user turn.
+- No duplicated user message was present in the ContextManager smoke output.
+- Switching models continues to use the UI facade's bounded recent conversation history.
+- HTTP chat completion receives complete ordered `system`/`user`/`assistant` message roles.
+
+### Test cleanup
+- The Prompt 5.5 consistency fixture was identified as launching the engineering workflow and leaving test workers active.
+- These two consistency tests are now mocked at the specialist workflow boundary and no longer perform real model inference.
+- `WHISApiServer.stop()` now joins tracked task workers and closes the HTTP server deterministically.
+- Independent consistency tests: 2/2 PASS.
+- Full consistency module: 9/9 PASS in 1.479 seconds.
+- Test cleanup confirmed no test-created llama-server processes remain.
+
+### Final Prompt 7.1 regression
+- Server adapter suite: 29/29 PASS.
+- Final integration suite: 136/136 PASS.
+- Consistency suite: 9/9 PASS.
+- Python compilation: PASS.
+- Registry validation: PASS.
+- Diff whitespace check: PASS.
+
+### Remaining limitations
+- Qwen3-0.6B exposes internal reasoning under the current template and is not reliable as an unattended medium-tier explanation model.
+- 230M/350M outputs are sometimes truncated at short output limits; escalation should be configured for tasks requiring complete explanations.
+- Alternative-port public integration lacks a live port-conflict hardware smoke test, but public endpoint registration and unit coverage are implemented.
+
+## Master Phases 8–10 — Unified Agent, Windows Tools and Vision/OCR
+
+**Status: IMPLEMENTED WITH DOCUMENTED HARDWARE/INTEGRATION LIMITATIONS**
+
+### Implemented and verified
+- Existing planner, executor, observer, verifier, assistant, specialist, engineering engine, persistence, MCP, and vision modules were reused.
+- Central tool metadata now includes input/output schemas, timeout, supported operating systems, availability, and permission level.
+- Added confirmed copy-file and Windows window activation tools.
+- Registered live Windows visible-window discovery for 11 windows on the target machine.
+- Added permission-aware API tool discovery and execution:
+  - `GET /api/tools`
+  - `POST /api/tools/{tool_name}/execute`
+- Added explicit vision/OCR API endpoints:
+  - `POST /api/vision/screen`
+  - `POST /api/vision/ocr`
+  - `POST /api/vision/understand`
+- Screen capture requires explicit confirmation.
+- Unified engineering task states now include pending, running, waiting-for-approval, verifying, completed, failed, cancelled, and blocked representations.
+- Existing filesystem, terminal, git, test, browser, application, MCP, OCR, and screen-capture implementations remain integrated.
+- Grouped API/tool/agent/vision suite: **128/128 PASS**.
+- Model/server/router suite: **137/137 PASS**.
+- Python compilation and Git whitespace checks: PASS.
+
+### Implemented but not fully verified
+- Qwen3-VL vision server behavior: registry/runtime paths exist, but no successful real vision-model smoke test is claimed.
+- GLM-OCR server behavior: unit paths exist, but no real OCR hardware smoke test is claimed.
+- Alternative external browser/service integrations: only safe URL opening was verified.
+- Window activation was implemented but only Windows window discovery was live-verified.
+
+### Blocked or limited
+- No verified local vision model inference was completed in this pass.
+- No verified OCR model inference was completed against the target laptop.
+- Camera capture is explicitly available but hardware-dependent.
+- Coordinate-based mouse/keyboard automation was not implemented; target identification uses titles/HWND and launch tools.
+- External messaging/email/calendar credentials and APIs were not available.
+
+### Security behavior
+- SAFE tools execute without confirmation.
+- CONFIRM tools require confirmation through the registry or API.
+- HIGH_RISK tools require explicit confirmation.
+- Filesystem and engineering tools maintain workspace and traversal boundaries.
+- Delete operations remain single-file/high-risk.
+- Terminal commands remain discrete or PowerShell-bounded and destructive commands are blocked.
+
+### Preserved external processes
+- PID 11608 / port 9939 — LFM2.5-230M — preserved.
+- PID 18976 / port 9938 — Qwen2.5-Coder-1.5B — preserved.
+
+---
+
+## USER-CONTROLLED MODEL SELECTION CHECKPOINT
+
+**Status: IMPLEMENTED AND BACKEND-VERIFIED**
+
+- `/api/models` exposes registry-derived model catalog metadata.
+- `/api/chat` validates Auto/Manual mode and exact manual model IDs.
+- Manual chat dispatch uses `InferenceEngine` directly with no fallback.
+- Desktop controls now expose Auto/Manual model selection and multimodal attachment support.
+- VS Code webview loads grouped model choices and submits exact model metadata with engineering tasks.
+- Text-only models do not expose image attachment support.
+- Vision/OCR attachment formats and 20 MB size limits are enforced in the desktop composer.
+- 134 model/API/router/UI-focused tests pass.
+- VS Code TypeScript compilation passes.
+- PIDs 11608 and 18976 remain preserved and untouched.
+
+### Remaining verification
+- Real vision/OCR multimodal inference remains manually unverified.
+- VS Code chat transcription is task-oriented; `/api/chat` provides backend exact chat dispatch but is not yet a dedicated webview conversation surface.
+- Document attachment pipelines beyond existing image/OCR validation are not implemented.

@@ -18,11 +18,15 @@ DEFAULT_TASK_DB: Path = Path("data/engineering_tasks.db")
 class TaskState(str, Enum):
     """Lifecycle states of an autonomous software engineering task."""
 
+    PENDING = "Pending"
     CREATED = "Created"
     ANALYZING = "Analyzing"
     PLANNING = "Planning"
+    RUNNING = "Running"
+    WAITING_FOR_APPROVAL = "Waiting For Approval"
     AWAITING_APPROVAL = "Awaiting Approval"
     EXECUTING = "Executing"
+    VERIFYING = "Verifying"
     TESTING = "Testing"
     CORRECTING = "Correcting"
     PAUSED = "Paused"

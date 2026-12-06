@@ -302,15 +302,27 @@ class SpecialistAgent:
 
         try:
             # Query model infrastructure for reasoning/generation
+            selected_model_id = kwargs.get("selected_model_id")
             resp = self.router.route(
                 prompt=task,
                 system_prompt=system_instruction,
-                model_id=self.definition.model_role,
+                model_id=selected_model_id or self.definition.model_role,
                 use_server=self.use_server,
                 max_tokens=1024,
+                strict_manual=bool(selected_model_id),
             )
             output_text = resp.text
             success = resp.success
+
+            absolute_path_matches = re.findall(
+                r"(?:[A-Za-z]:[\\/][^\s`]+|\\\\[^\s`]+)",
+                output_text,
+            )
+            if absolute_path_matches:
+                for absolute_path in absolute_path_matches:
+                    errors.append(
+                        f"Rejected absolute model-generated path: {absolute_path}"
+                    )
 
             # If model produced code blocks for files and write_file is authorized, apply them
             has_write = bool(self.tools.get("write_file")) if hasattr(self.tools, "get") else False
@@ -325,6 +337,9 @@ class SpecialistAgent:
                 )
                 for m in p1.finditer(output_text):
                     fname = (m.group(1) or m.group(2)).strip()
+                    if re.match(r"^[A-Za-z]:[\\/]", fname) or fname.startswith("\\\\"):
+                        errors.append(f"Rejected absolute model-generated path: {fname}")
+                        continue
                     body = m.group(3)
                     clean = re.sub(r"^\s*#\s*FILE:.*?\n", "", body, flags=re.IGNORECASE).strip() + "\n"
                     if fname.lower() in ("filename.py", "filename.ext", "<filename>", "filename", "filepath", "example.py", "example.ext"):
@@ -343,6 +358,9 @@ class SpecialistAgent:
                 )
                 for m in p2.finditer(output_text):
                     fname = m.group(1).strip()
+                    if re.match(r"^[A-Za-z]:[\\/]", fname) or fname.startswith("\\\\"):
+                        errors.append(f"Rejected absolute model-generated path: {fname}")
+                        continue
                     body = m.group(2)
                     clean = body.strip() + "\n"
                     if fname.lower() in ("filename.py", "filename.ext", "<filename>", "filename", "filepath", "example.py", "example.ext"):
@@ -393,12 +411,27 @@ class SpecialistAgent:
                 logger.info("Specialist extracted files to write: %s", [f[0] for f in files_to_write])
 
                 for file_name, clean_body in files_to_write:
-                    target_path = (
-                        str(Path(self.workspace_root) / file_name)
-                        if self.workspace_root and not Path(file_name).is_absolute()
-                        else file_name
+                    workspace = Path(self.workspace_root).resolve() if self.workspace_root else Path.cwd().resolve()
+                    raw_path = Path(file_name)
+                    if raw_path.is_absolute():
+                        errors.append(f"Rejected absolute model-generated path: {file_name}")
+                        continue
+                    target_path = (workspace / raw_path).resolve()
+                    try:
+                        target_path.relative_to(workspace)
+                    except ValueError:
+                        errors.append(f"Rejected escaping model-generated path: {file_name}")
+                        continue
+                    if target_path.exists():
+                        errors.append(f"Refused to overwrite existing file: {file_name}")
+                        continue
+                    w_res = self.tools.execute(
+                        "write_file",
+                        path=str(target_path),
+                        content=clean_body,
+                        confirmed=True,
+                        overwrite=False,
                     )
-                    w_res = self.tools.execute("write_file", path=target_path, content=clean_body, confirmed=True)
                     if w_res.success:
                         executed_tools.append(f"write_file:{file_name}")
                     else:
@@ -466,6 +499,7 @@ class AgentOrchestrator:
         task: str,
         domains: Optional[List[EngineeringDomain]] = None,
         read_only: bool = False,
+        selected_model_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute a sequential multi-agent workflow respecting hardware constraints."""
         if not domains:
@@ -484,7 +518,11 @@ class AgentOrchestrator:
                 use_server=self.use_server,
                 workspace_root=self.workspace_root,
             )
-            res = specialist.execute_task(task, read_only=read_only)
+            res = specialist.execute_task(
+                task,
+                read_only=read_only,
+                selected_model_id=selected_model_id,
+            )
             results.append({
                 "domain": domain.value,
                 "title": defn.title,

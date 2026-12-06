@@ -19,6 +19,7 @@ _ROUTING_MODES = {policy.value for policy in RoutingPolicy}
 @dataclass(frozen=True)
 class UISettings:
     routing_mode: str = RoutingPolicy.AUTO.value
+    manual_model_id: str = ""
     voice_enabled: bool = True
     tts_enabled: bool = False
     confirm_agent_actions: bool = True

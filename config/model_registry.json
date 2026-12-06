@@ -12,6 +12,30 @@
     "max_heavy_models_loaded": 1
   },
   "models": {
+    "lfm230m": {
+      "name": "LFM2.5-230M",
+      "path": "models/llama.cpp/lfm2.5-230m/LFM2.5-230M-Q4_K_M.gguf",
+      "port": 9939,
+      "role": "primary_conversation",
+      "context_size": 2048,
+      "threads": 2
+    },
+    "lfm350m": {
+      "name": "LFM2.5-350M",
+      "path": "models/llama.cpp/lfm2.5-350m/LFM2.5-350M-Q4_K_M.gguf",
+      "port": 9940,
+      "role": "lightweight_assistant",
+      "context_size": 2048,
+      "threads": 2
+    },
+    "qwen06b": {
+      "name": "Qwen3-0.6B",
+      "path": "models/llama.cpp/qwen3-0.6b/Qwen3-0.6B.Q4_K_M.gguf",
+      "port": 9941,
+      "role": "medium_reasoning",
+      "context_size": 2048,
+      "threads": 2
+    },
     "assistant": {
       "name": "Qwen3.5-4B",
       "path": "models/llama.cpp/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf",

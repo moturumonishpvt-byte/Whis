@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import ctypes
 from pathlib import Path
 import re
 import shutil
@@ -100,3 +101,100 @@ class LaunchApplicationTool(BaseTool):
             })
         except Exception as exc:
             return ToolResult.fail(self.name, f"Failed to launch application '{executable}': {exc}")
+
+
+class GetWindowsTool(BaseTool):
+    """Lists visible Windows window titles and process identities."""
+
+    name = "get_windows"
+    description = "Discover visible application windows."
+    permission_level = PermissionLevel.SAFE
+    supported_operating_systems = ("Windows",)
+
+    def execute(self, filter_name: Optional[str] = None, **kwargs: Any) -> ToolResult:
+        if os.name != "nt":
+            return ToolResult.fail(self.name, "Window discovery is only available on Windows.")
+        try:
+            import psutil
+
+            windows: List[Dict[str, Any]] = []
+            user32 = ctypes.windll.user32
+            titles: List[tuple[int, str]] = []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def enum_handler(hwnd, _lparam):
+                if user32.IsWindowVisible(hwnd):
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length:
+                        buffer = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buffer, length + 1)
+                        title = buffer.value.strip()
+                        if title:
+                            titles.append((hwnd, title))
+                return True
+
+            user32.EnumWindows(enum_handler, 0)
+            for hwnd, title in titles:
+                if filter_name and filter_name.lower() not in title.lower():
+                    continue
+                pid = ctypes.c_ulong()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                process_name = None
+                try:
+                    process_name = psutil.Process(pid.value).name()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+                windows.append({
+                    "hwnd": hwnd,
+                    "title": title,
+                    "pid": pid.value,
+                    "process_name": process_name,
+                })
+            return ToolResult.ok(self.name, output={"windows": windows, "count": len(windows)})
+        except Exception as exc:
+            return ToolResult.fail(self.name, f"Window discovery failed: {exc}")
+
+
+class ActivateWindowTool(BaseTool):
+    """Activate an existing visible window by HWND or title."""
+
+    name = "activate_window"
+    description = "Activate an existing Windows window (requires confirmation)."
+    permission_level = PermissionLevel.CONFIRM
+    supported_operating_systems = ("Windows",)
+
+    def execute(
+        self,
+        hwnd: Optional[int] = None,
+        title: Optional[str] = None,
+        **kwargs: Any,
+    ) -> ToolResult:
+        if os.name != "nt":
+            return ToolResult.fail(self.name, "Window activation is only available on Windows.")
+        if hwnd is None and not title:
+            return ToolResult.fail(self.name, "A hwnd or title is required.")
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+
+            target_hwnd = int(hwnd) if hwnd is not None else 0
+            if target_hwnd == 0 and title:
+                target_hwnd = user32.FindWindowW(None, str(title))
+                if not target_hwnd:
+                    return ToolResult.fail(self.name, f"Window '{title}' was not found.")
+
+            if not user32.IsWindow(target_hwnd):
+                return ToolResult.fail(self.name, f"HWND {target_hwnd} is not a valid window.")
+
+            if not user32.SetForegroundWindow(target_hwnd):
+                return ToolResult.fail(self.name, f"Failed to activate HWND {target_hwnd}.")
+
+            buffer = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(target_hwnd, buffer, 512)
+            return ToolResult.ok(self.name, output={
+                "hwnd": target_hwnd,
+                "title": buffer.value,
+                "activated": True,
+            })
+        except Exception as exc:
+            return ToolResult.fail(self.name, f"Window activation failed: {exc}")

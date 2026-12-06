@@ -48,11 +48,11 @@ logger = logging.getLogger(__name__)
 
 # Capability-to-server-role mapping for HttpModelClient (persistent server mode)
 CAPABILITY_SERVER_ROLE_MAP: Dict[str, str] = {
-    "chat": "assistant",
-    "text_generation": "assistant",
-    "conversation": "assistant",
-    "reasoning": "agentic",
-    "complex_reasoning": "agentic",
+    "chat": "lfm230m",
+    "text_generation": "lfm350m",
+    "conversation": "lfm230m",
+    "reasoning": "qwen06b",
+    "complex_reasoning": "qwen06b",
     "code": "coding",
     "coding": "coding",
     "vision": "vision",
@@ -119,9 +119,10 @@ _SELF_REFERENTIAL_COMMENTARY = re.compile(
 DEFAULT_MODEL_ID: str = "qwen3.5-4b"
 
 CAPABILITY_MODEL_MAP: Dict[str, str] = {
-    "chat": "qwen3.5-4b",
-    "text_generation": "qwen3.5-4b",
-    "reasoning": "lfm2.5-thinking-1.2b",
+    "chat": "lfm2.5-230m",
+    "conversation": "lfm2.5-230m",
+    "text_generation": "lfm2.5-350m",
+    "reasoning": "qwen3-0.6b",
     "code": "qwen3-coder-30b",
     "coding": "qwen3-coder-30b",
     "vision": "qwen3-vl-4b",
@@ -131,6 +132,12 @@ CAPABILITY_MODEL_MAP: Dict[str, str] = {
 
 
 ROLE_TO_CLI_MODEL_MAP: Dict[str, str] = {
+    "lfm230m": "lfm2.5-230m",
+    "lfm350m": "lfm2.5-350m",
+    "qwen06b": "qwen3-0.6b",
+    "primary_conversation": "lfm2.5-230m",
+    "lightweight_assistant": "lfm2.5-350m",
+    "medium_reasoning": "qwen3-0.6b",
     "assistant": "qwen3.5-4b",
     "agentic": "lfm2.5-thinking-1.2b",
     "coding": "lfm2.5-thinking-1.2b",
@@ -629,6 +636,12 @@ class InferenceEngine:
             cleaned = model_id.lower().strip()
             if cleaned in {"assistant", "coding", "agentic", "vision", "ocr", "embeddings", "reranker"}:
                 return cleaned
+            if cleaned in {"lfm230m", "lfm2.5-230m", "lfm2.5-230m.gguf"}:
+                return "lfm230m"
+            if cleaned in {"lfm350m", "lfm2.5-350m", "lfm2.5-350m.gguf"}:
+                return "lfm350m"
+            if cleaned in {"qwen06b", "qwen3-0.6b", "qwen3-0.6b.gguf"}:
+                return "qwen06b"
             # Map legacy CLI model names to server roles
             if "coder" in cleaned or "coding" in cleaned:
                 return "coding"
@@ -691,7 +704,11 @@ class InferenceEngine:
 
         return InferenceResponse(
             text=cleaned_text,
-            model_id=server_role,
+            model_id=(
+                "assistant"
+                if capability == "chat" and server_role == "lfm230m"
+                else server_role
+            ),
             success=True,
             elapsed_seconds=elapsed,
             load_seconds=0.0,

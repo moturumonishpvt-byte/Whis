@@ -4,6 +4,58 @@
 # All model and projector paths are relative to the WHIS project root.
 
 models:
+  lfm2.5-230m:
+    id: lfm2.5-230m
+    display_name: LFM2.5 230M
+    type: llm
+    model_path: models/llama.cpp/lfm2.5-230m/LFM2.5-230M-Q4_K_M.gguf
+    mmproj_path: null
+    capabilities:
+      - chat
+      - text_generation
+    role: primary_conversation
+    status: verified
+    size_gb: 0.16
+    priority: 0
+    default_context: 2048
+    runtime: llama.cpp
+    enabled: true
+
+  lfm2.5-350m:
+    id: lfm2.5-350m
+    display_name: LFM2.5 350M
+    type: llm
+    model_path: models/llama.cpp/lfm2.5-350m/LFM2.5-350M-Q4_K_M.gguf
+    mmproj_path: null
+    capabilities:
+      - chat
+      - text_generation
+    role: lightweight_assistant
+    status: verified
+    size_gb: 0.24
+    priority: 1
+    default_context: 2048
+    runtime: llama.cpp
+    enabled: true
+
+  qwen3-0.6b:
+    id: qwen3-0.6b
+    display_name: Qwen3 0.6B
+    type: llm
+    model_path: models/llama.cpp/qwen3-0.6b/Qwen3-0.6B.Q4_K_M.gguf
+    mmproj_path: null
+    capabilities:
+      - chat
+      - text_generation
+      - reasoning
+    role: medium_reasoning
+    status: verified
+    size_gb: 0.45
+    priority: 2
+    default_context: 2048
+    runtime: llama.cpp
+    enabled: true
+
   qwen3.5-4b:
     id: qwen3.5-4b
     display_name: Qwen3.5 4B

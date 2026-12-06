@@ -7,9 +7,17 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import time
 from typing import Dict, List, Optional
+import json
+import urllib.request
+import urllib.error
+from dataclasses import replace
+import threading
+
+import psutil
 
 from core.model_manager.exceptions import (
     PortConflictError,
@@ -17,7 +25,7 @@ from core.model_manager.exceptions import (
     ServerStartupError,
     ServerTimeoutError,
 )
-from core.model_manager.health_check import is_port_in_use, wait_until_ready
+from core.model_manager.health_check import check_server_health, is_port_in_use, wait_until_ready
 from core.model_manager.registry import ModelEntry, RuntimeSettings
 
 logger = logging.getLogger(__name__)
@@ -28,16 +36,22 @@ class ServerProcessInfo:
     """Information tracking a running llama.cpp server instance."""
     model_id: str
     pid: int
-    process: subprocess.Popen
+    process: Optional[subprocess.Popen]
     host: str
     port: int
     endpoint: str
     command: List[str]
     start_time: float = field(default_factory=time.time)
+    owned: bool = False
 
     def is_alive(self) -> bool:
         """Check if subprocess is still running."""
-        return self.process.poll() is None
+        if self.process is not None:
+            return self.process.poll() is None
+        try:
+            return psutil.pid_exists(self.pid)
+        except Exception:
+            return False
 
 
 class ServerManager:
@@ -52,6 +66,9 @@ class ServerManager:
         self._executable_path = self._discover_executable(executable_path)
         # Track processes started ONLY by this manager
         self._running_servers: Dict[str, ServerProcessInfo] = {}
+        self._start_lock = threading.RLock()
+        self._failed_ports: set[int] = set()
+        self._actual_endpoints: Dict[str, str] = {}
 
     def _discover_executable(self, explicit_path: Optional[str | Path] = None) -> Path:
         """Locate llama-server.exe safely without guessing invalid paths."""
@@ -139,11 +156,112 @@ class ServerManager:
         # Standard chat, vision, ocr, coding, agentic
         return f"{base_url}/v1/chat/completions"
 
+    def _find_listener_pid(self, host: str, port: int) -> Optional[int]:
+        """Find the PID listening on a loopback port without modifying the process."""
+        try:
+            for connection in psutil.net_connections(kind="tcp"):
+                if connection.status != psutil.CONN_LISTEN:
+                    continue
+                address = connection.laddr
+                if address and int(address.port) == port:
+                    if address.ip not in {"127.0.0.1", "0.0.0.0", "::", host}:
+                        continue
+                    return connection.pid
+        except (psutil.AccessDenied, OSError):
+            pass
+        return None
+
+    def _health_is_ok(self, host: str, port: int, timeout: float = 1.0) -> bool:
+        try:
+            from core.model_manager.health_check import check_server_health
+            ready, _, _ = check_server_health(host, port, "/health", timeout=timeout)
+            return ready
+        except Exception:
+            return False
+
+    def _verify_external_model(
+        self,
+        entry: ModelEntry,
+        host: str,
+        port: int,
+    ) -> Optional[ServerProcessInfo]:
+        """Reuse a healthy external llama-server only after identity verification."""
+        pid = self._find_listener_pid(host, port)
+        if pid is None or not self._health_is_ok(host, port):
+            return None
+        try:
+            process = psutil.Process(pid)
+            executable = Path(process.exe()).resolve()
+            command = process.cmdline()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return None
+
+        exe_name = executable.name.lower()
+        if "llama" not in exe_name or "server" not in exe_name:
+            return None
+
+        command_text = " ".join(command).lower()
+        if "--model" not in command_text:
+            return None
+
+        try:
+            model_index = command.index("--model")
+            running_model = Path(command[model_index + 1]).resolve()
+        except (ValueError, IndexError):
+            return None
+
+        requested_model = entry.path.resolve()
+        if running_model != requested_model:
+            return None
+
+        endpoint = self.determine_api_endpoint(entry, host, port)
+        info = ServerProcessInfo(
+            model_id=entry.id,
+            pid=pid,
+            process=None,
+            host=host,
+            port=port,
+            endpoint=endpoint,
+            command=command,
+            owned=False,
+        )
+        self._running_servers[entry.id] = info
+        logger.info(
+            "Reusing verified external llama-server for '%s' (PID %d, port %d).",
+            entry.id,
+            pid,
+            port,
+        )
+        return info
+
+    def discover_external_server(
+        self,
+        entry: ModelEntry,
+        host: str = "127.0.0.1",
+    ) -> Optional[ServerProcessInfo]:
+        """Discover and verify an external llama-server on the configured port."""
+        return self._verify_external_model(entry, host, entry.port)
+
+    def find_available_port(self, preferred_port: int, host: str = "127.0.0.1") -> Optional[int]:
+        """Find an unused loopback port near a configured port."""
+        for candidate in range(preferred_port + 1, preferred_port + 21):
+            if not is_port_in_use(candidate, host):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.2)
+                    if probe.connect_ex((host, candidate)) != 0:
+                        return candidate
+        return None
+
     def is_server_running(self, model_id: str) -> bool:
         """Check if server for model_id is running and tracked by this manager."""
         if model_id in self._running_servers:
             info = self._running_servers[model_id]
             if info.is_alive():
+                if info.process is None:
+                    ready, _, _ = check_server_health(info.host, info.port, "/health", timeout=1.0)
+                    if not ready:
+                        del self._running_servers[model_id]
+                        return False
                 return True
             # Subprocess died unexpectedly; clean up tracking
             logger.warning(
@@ -167,16 +285,35 @@ class ServerManager:
         startup_timeout: float = 45.0,
     ) -> ServerProcessInfo:
         """Start a llama-server subprocess safely for the specified model."""
-        # 1. If already running under our management, return existing info
-        if self.is_server_running(entry.id):
-            logger.info("Model '%s' server already running on port %d.", entry.id, entry.port)
-            return self._running_servers[entry.id]
+        with self._start_lock:
+            # 1. If already running under our management, return existing info
+            if self.is_server_running(entry.id):
+                logger.info("Model '%s' server already running on port %d.", entry.id, entry.port)
+                return self._running_servers[entry.id]
 
-        # 2. Check if port is in use by an untracked process
-        if is_port_in_use(entry.port, runtime.host):
-            raise PortConflictError(
-                f"Port {entry.port} for model '{entry.id}' is already occupied by an external process."
-            )
+            # 2. Reuse a verified matching external server
+            external = self.discover_external_server(entry, runtime.host)
+            if external is not None:
+                return external
+
+            # 3. Check if port is occupied
+            if is_port_in_use(entry.port, runtime.host):
+                original_port = entry.port
+                alternative = self.find_available_port(entry.port, runtime.host)
+                if alternative is not None:
+                    entry = replace(entry, port=alternative)
+                    logger.warning(
+                        "Port %d for model '%s' was mismatched or occupied; "
+                        "registering alternative port %d.",
+                        original_port,
+                        entry.id,
+                        alternative,
+                    )
+                else:
+                    raise PortConflictError(
+                        f"Port {entry.port} for model '{entry.id}' is occupied by an "
+                        "unverified or mismatched process and no alternative port is available."
+                    )
 
         # 3. Build command arguments
         cmd = self.build_command(entry, runtime)
@@ -213,6 +350,7 @@ class ServerManager:
             port=entry.port,
             endpoint=endpoint,
             command=cmd,
+            owned=True,
         )
 
         # 5. Wait for server readiness
@@ -257,6 +395,7 @@ class ServerManager:
 
         # Successfully ready
         self._running_servers[entry.id] = info
+        self._actual_endpoints[entry.id] = endpoint
         logger.info(
             "Model server '%s' started successfully (PID %d) at %s",
             entry.id,
@@ -267,6 +406,13 @@ class ServerManager:
 
     def stop_process(self, info: ServerProcessInfo, graceful_timeout: float = 5.0) -> None:
         """Safely stop a tracked subprocess using graceful termination first."""
+        if not info.owned:
+            logger.info(
+                "Leaving externally managed server '%s' (PID %d) running.",
+                info.model_id,
+                info.pid,
+            )
+            return
         if not info.is_alive():
             return
 
@@ -298,11 +444,13 @@ class ServerManager:
     def stop_server(self, model_id: str, graceful_timeout: float = 5.0) -> bool:
         """Stop a tracked server by model_id."""
         if model_id not in self._running_servers:
+            self._actual_endpoints.pop(model_id, None)
             return False
 
         info = self._running_servers[model_id]
         self.stop_process(info, graceful_timeout=graceful_timeout)
         del self._running_servers[model_id]
+        self._actual_endpoints.pop(model_id, None)
         return True
 
     def stop_all(self, graceful_timeout: float = 5.0) -> None:

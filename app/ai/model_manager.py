@@ -321,6 +321,47 @@ class ModelRegistry:
         """Return all registered models that are marked enabled."""
         return [m for m in self._models.values() if m.enabled]
 
+    def model_catalog(self) -> List[Dict[str, Any]]:
+        """Return UI-safe metadata for all registered local models."""
+        catalog: List[Dict[str, Any]] = []
+        for model in sorted(self._models.values(), key=lambda item: (item.priority, item.id)):
+            resolved_path = self.resolve_model_path(model.id)
+            capabilities = set(model.capabilities)
+            if model.type in {"vlm", "ocr"} or "vision" in capabilities or "ocr" in capabilities:
+                category = "Vision and Image Understanding" if "vision" in capabilities else "Document Understanding"
+            elif "code" in capabilities:
+                category = "Coding and Programming"
+            elif "embedding" in capabilities:
+                category = "Embeddings and Retrieval"
+            elif "reasoning" in capabilities:
+                category = "General Reasoning"
+            else:
+                category = "General Conversation"
+            catalog.append({
+                "id": model.id,
+                "name": model.display_name,
+                "category": category,
+                "type": model.type,
+                "capabilities": list(model.capabilities),
+                "input_modalities": (
+                    ["text", "image"]
+                    if "vision" in capabilities or "ocr" in capabilities
+                    else ["text"]
+                ),
+                "output_modalities": (
+                    ["text", "ocr"] if "ocr" in capabilities else ["text"]
+                ),
+                "intended_tasks": list(model.capabilities),
+                "status": model.status,
+                "enabled": model.enabled,
+                "available": model.enabled and resolved_path.is_file(),
+                "path": str(resolved_path),
+                "size_gb": model.size_gb,
+                "default_context": model.default_context,
+                "description": model.description,
+            })
+        return catalog
+
     def is_model_enabled(self, model_id: str) -> bool:
         """Check whether a registered model is enabled."""
         return self.get(model_id).enabled

@@ -309,16 +309,28 @@ class TerminalCommandTool(BaseTool):
         if not command or not command.strip():
             return ToolResult.fail(self.name, "Command cannot be empty.")
 
-        cmd_clean = command.strip()
-        cmd_lower = cmd_clean.lower()
-
-        # Guard against cataclysmic destructive commands
-        for blocked in BLOCKED_COMMAND_SUBSTRINGS:
-            if blocked in cmd_lower:
-                return ToolResult.fail(self.name, f"Dangerous command blocked: '{blocked}'.")
-
         ws = Path(self.workspace_root or Path.cwd()).resolve()
         cwd = _resolve_within_workspace(working_dir, ws) if working_dir else ws
+
+        try:
+            import shlex
+            args = shlex.split(command.strip(), posix=True)
+        except Exception as exc:
+            return ToolResult.fail(self.name, f"Invalid command: {exc}")
+        if not args:
+            return ToolResult.fail(self.name, "Command cannot be empty.")
+
+        executable = Path(args[0]).name.lower()
+        allowed = {"python", "python.exe", "python3", "python3.exe", "git", "git.exe", "pytest", "pytest.exe"}
+        if executable not in allowed:
+            return ToolResult.fail(
+                self.name,
+                f"Command blocked: executable '{args[0]}' is not in the development allowlist.",
+            )
+
+        forbidden_subcommands = {"rm", "rmdir", "del", "format", "shutdown", "taskkill", "stop-process"}
+        if any(str(arg).lower().lstrip("-") in forbidden_subcommands for arg in args[1:]):
+            return ToolResult.fail(self.name, "Destructive process or filesystem command blocked.")
 
         env = os.environ.copy()
         if env_vars:
@@ -326,21 +338,31 @@ class TerminalCommandTool(BaseTool):
 
         t_start = time.monotonic()
         try:
-            # Use PowerShell on Windows for consistency
-            res = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd_clean],
+            process = subprocess.Popen(
+                args,
                 cwd=str(cwd),
                 env=env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=max(1.0, timeout),
+                shell=False,
             )
+            try:
+                stdout, stderr = process.communicate(timeout=max(1.0, timeout))
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = process.communicate(timeout=2.0)
+                elapsed = time.monotonic() - t_start
+                return ToolResult.fail(
+                    self.name,
+                    f"Command timed out after {timeout:.1f}s.",
+                )
             elapsed = time.monotonic() - t_start
             return ToolResult.ok(self.name, output={
-                "command": cmd_clean,
-                "returncode": res.returncode,
-                "stdout": res.stdout[:50000],
-                "stderr": res.stderr[:50000],
+                "command": args,
+                "returncode": process.returncode,
+                "stdout": stdout[:50000],
+                "stderr": stderr[:50000],
                 "elapsed_seconds": elapsed,
                 "working_dir": str(cwd),
             })
@@ -412,11 +434,11 @@ class GitTool(BaseTool):
                 return ToolResult.ok(self.name, output={"action": "create_branch", "branch": branch_name})
 
             elif act == "checkpoint":
-                # Stash or commit checkpoint with message
-                msg = kwargs.get("message", "WHIS automated engineering checkpoint")
-                self._run_git(["add", "."])
-                res = self._run_git(["commit", "-m", f"checkpoint: {msg}"])
-                return ToolResult.ok(self.name, output={"action": "checkpoint", "output": res.stdout or res.stderr})
+                return ToolResult.fail(
+                    self.name,
+                    "Automatic whole-workspace checkpoints are disabled. "
+                    "Use an explicit approved file-level operation.",
+                )
 
             else:
                 return ToolResult.fail(self.name, f"Unsupported git action '{action}'.")

@@ -179,7 +179,8 @@ class TestAgentSubsystem(unittest.TestCase):
     def test_08_agent_successful_task_execution(self) -> None:
         """AssistantAgent completes task through PLAN -> EXECUTE -> OBSERVE -> VERIFY loop."""
         target_file = str(self.tmppath / "agent_hello.txt")
-        agent = AssistantAgent()
+        from app.tools import create_default_registry
+        agent = AssistantAgent(tool_registry=create_default_registry(workspace_root=self.tmppath))
 
         task = f"Create a text file at '{target_file}' containing 'Hello WHIS'"
         result = agent.run(task, confirmed=True)

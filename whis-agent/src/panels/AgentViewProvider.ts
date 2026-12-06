@@ -72,7 +72,12 @@ export class AgentViewProvider implements vscode.WebviewViewProvider {
       case "submitTask":
         try {
           const workspace = message.workspace || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-          const res = await this._client.submitTask(message.objective, workspace);
+          const res = await this._client.submitTask(
+            message.objective,
+            workspace,
+            message.mode,
+            message.modelId,
+          );
           this._activeTaskId = res.task_id;
           this.postMessage({ type: "taskCreated", taskId: res.task_id, state: res.state });
           this.startPolling(res.task_id);
@@ -152,6 +157,14 @@ export class AgentViewProvider implements vscode.WebviewViewProvider {
           this.postMessage({ type: "transcriptResult", transcript: tr.transcript });
         } catch (err: any) {
           this.postMessage({ type: "transcriptResult", error: err.message });
+        }
+        break;
+      case "getModels":
+        try {
+          const catalog = await this._client.getModels();
+          this.postMessage({ type: "modelList", ...catalog });
+        } catch (err: any) {
+          this.postMessage({ type: "modelList", models: [], error: err.message });
         }
         break;
     }

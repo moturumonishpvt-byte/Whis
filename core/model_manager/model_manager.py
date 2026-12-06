@@ -78,6 +78,15 @@ class ModelManager:
             entry = self.registry.get(model_id)
             self.registry.validate_model_files(model_id)
 
+            external = self.server_manager.discover_external_server(entry)
+            if external is not None:
+                logger.info(
+                    "ModelManager: reusing verified external server '%s' at %s.",
+                    model_id,
+                    external.endpoint,
+                )
+                return external.endpoint
+
             # If already running and healthy, return its endpoint
             if self.server_manager.is_server_running(model_id):
                 info = self.server_manager.get_server_info(model_id)

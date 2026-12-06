@@ -4,6 +4,7 @@ import shutil
 import json
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from app.api.server import WHISApiServer
 from app.engineering.persistence import TaskPersistenceStore, TaskState
@@ -22,8 +23,10 @@ class TestPrompt55Consistency(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.stop()
-        shutil.rmtree(cls.temp_dir, ignore_errors=True)
+        try:
+            cls.server.stop()
+        finally:
+            shutil.rmtree(cls.temp_dir, ignore_errors=True)
 
     def test_01_actual_specialist_findings_in_final_report(self):
         """1. Verify specialist findings appear in final report and are persisted."""
@@ -63,7 +66,19 @@ class TestPrompt55Consistency(unittest.TestCase):
         (Path(self.temp_dir) / "requirements.txt").write_text("psutil>=5.9.0\n", encoding="utf-8")
 
         task_id = "test-55-analysis"
-        res = engine.run_task(task_id, "Analyze this workspace. Do not modify any files.")
+        with patch(
+            "app.engineering.engine.AgentOrchestrator.run_workflow",
+            return_value={
+                "overall_success": True,
+                "specialist_steps": [{
+                    "domain": "coordination",
+                    "title": "Repository Understanding",
+                    "tools_executed": [],
+                    "output": "Analyzed workspace structure in read-only mode.",
+                }],
+            },
+        ):
+            res = engine.run_task(task_id, "Analyze this workspace. Do not modify any files.")
 
         self.assertEqual(res["state"], TaskState.COMPLETED.value)
         self.assertEqual(res["intent"], TaskIntent.ANALYSIS_ONLY.value)
@@ -80,7 +95,19 @@ class TestPrompt55Consistency(unittest.TestCase):
         """3. Verify completed subtasks persist terminal status COMPLETED in plan_json."""
         task_id = "test-55-subtasks-completed"
         engine = AutonomousEngineeringEngine(workspace_root=self.temp_dir, store=self.store)
-        res = engine.run_task(task_id, "Analyze repository structure. Do not modify any files.")
+        with patch(
+            "app.engineering.engine.AgentOrchestrator.run_workflow",
+            return_value={
+                "overall_success": True,
+                "specialist_steps": [{
+                    "domain": "coordination",
+                    "title": "Repository Understanding",
+                    "tools_executed": [],
+                    "output": "Analyzed repository structure in read-only mode.",
+                }],
+            },
+        ):
+            res = engine.run_task(task_id, "Analyze repository structure. Do not modify any files.")
 
         saved_task = self.store.get_task(task_id)
         self.assertEqual(saved_task["state"], "Completed")
